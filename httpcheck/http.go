@@ -23,16 +23,16 @@ type Input struct {
 	// Nil means no trailers; keys must use canonical MIME header spelling.
 	Trailer map[string][]string
 
+	// Address supplies the caller-chosen URL address; an empty string means absent.
+	// The text is selected unchanged, without parsing or normalization.
+	Address string
+
 	// Body contains bytes already read by the caller and remains owned by the caller.
 	// Nil means absent; a non-nil empty slice means a present, empty body.
 	Body []byte
 
 	// StatusCode supplies the HTTP status code; zero means absent.
 	StatusCode int
-
-	// Address supplies the caller-chosen URL address; an empty string means absent.
-	// The text is selected unchanged, without parsing or normalization.
-	Address string
 }
 
 // Address returns the supplied URL address and reports whether it is nonempty.

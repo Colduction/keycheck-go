@@ -15,7 +15,7 @@ type TraceEntry struct {
 	Key int
 
 	// Matched is the boolean returned by the predicate.
-	// When Err is non-nil, this value does not represent a successful decision.
+	// When [TraceEntry.Err] is non-nil, this value does not represent a successful decision.
 	Matched bool
 }
 
@@ -36,33 +36,20 @@ func (p *Program[T]) AppendTrace(dst []TraceEntry, input T, fallback Status) (Re
 	}
 	for i := range p.chains {
 		chain := &p.chains[i]
-		if chain.mode == And {
-			matched := true
-			for j, key := range chain.keys {
-				ok, err := key(input)
-				dst = append(dst, TraceEntry{Chain: chain.index, Key: j, Matched: ok, Err: err})
-				if err != nil {
-					return result, dst, &EvalError{Chain: chain.index, Key: j, Err: err}
-				}
-				if !ok {
-					matched = false
-					break
-				}
-			}
-			if matched {
-				return Result{Status: chain.status, Matched: true, Chain: chain.index}, dst, nil
-			}
-			continue
-		}
-		for j, key := range chain.keys {
+		key := chain.first
+		for j := 0; ; j++ {
 			ok, err := key(input)
 			dst = append(dst, TraceEntry{Chain: chain.index, Key: j, Matched: ok, Err: err})
 			if err != nil {
 				return result, dst, &EvalError{Chain: chain.index, Key: j, Err: err}
 			}
-			if ok {
-				return Result{Status: chain.status, Matched: true, Chain: chain.index}, dst, nil
+			if j == len(chain.rest) || chain.mode.stops(ok) {
+				if ok {
+					return Result{Status: chain.status, Matched: true, Chain: chain.index}, dst, nil
+				}
+				break
 			}
+			key = chain.rest[j]
 		}
 	}
 	return result, dst, nil

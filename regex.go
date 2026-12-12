@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
+	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -19,11 +21,12 @@ const (
 )
 
 type textTest struct {
-	regex        *regexMatcher
-	literal      string
-	alternatives []string
-	kind         textKind
-	fold         bool
+	regex              *regexMatcher
+	literal            exactLiteral
+	alternatives       []exactLiteral
+	foldedAlternatives []foldedLiteral
+	kind               textKind
+	fold               bool
 }
 
 type regexMatcher struct {
@@ -39,60 +42,122 @@ func (m *regexMatcher) match(value string) bool {
 	return m.re.MatchString(value)
 }
 
-func (c *compiler) regexTest(pattern string, ignoreCase bool) (textTest, error) {
-	flags, source := syntax.Perl, pattern
+func (c *compiler) regexTest(pattern string, ignoreCase bool) (*textTest, error) {
+	key := pattern
+	cache := &c.regexes
 	if ignoreCase {
-		flags, source = flags|syntax.FoldCase, "(?i)"+pattern
+		cache = &c.foldedRegexes
+	} else if trimmed, found := strings.CutPrefix(pattern, "(?i)"); found {
+		key, cache = trimmed, &c.foldedRegexes
 	}
-	if test, ok := c.regexes[source]; ok {
+	if test := (*cache)[key]; test != nil {
 		return test, nil
 	}
-	tree, err := syntax.Parse(pattern, flags)
-	if err != nil {
-		return textTest{}, fmt.Errorf("%w: %v", ErrInvalidPattern, err)
+	if ignoreCase {
+		pattern = "(?i)" + pattern
 	}
-	tree = tree.Simplify()
+	tree, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPattern, err)
+	}
+	if c.regexBudget != 0 {
+		cost := regexCost(tree, c.regexBudget)
+		if cost < 0 || !consume(&c.regexBudget, cost) {
+			return nil, ErrRegexTooComplex
+		}
+	}
 	test, ok := literalTest(tree)
 	if !ok {
-		re, err := regexp.Compile(source)
+		re, err := regexp.Compile(pattern)
 		if err != nil {
-			return textTest{}, fmt.Errorf("%w: %v", ErrInvalidPattern, err)
+			return nil, fmt.Errorf("%w: %v", ErrInvalidPattern, err)
 		}
 		matcher := &regexMatcher{re: re}
-		prefix, _ := re.LiteralPrefix()
-		if runes, fold := requiredLiteral(tree); runesSize(runes) > len(prefix) && !beginsText(tree) {
-			if fold {
-				folded := compileFoldedLiteral(string(runes))
-				matcher.folded = &folded
-			} else {
-				exact := newExactLiteral(string(runes))
-				matcher.exact = &exact
+		if !beginsText(tree) {
+			prefix, _ := re.LiteralPrefix()
+			literal, fold := requiredLiteral(tree)
+			if len(literal) > len(prefix) {
+				if fold {
+					matcher.folded = new(compileFoldedLiteral(literal))
+				} else {
+					matcher.exact = new(newExactLiteral(literal))
+				}
 			}
 		}
 		test = textTest{kind: textRegex, regex: matcher}
 	}
-	if c.regexes == nil {
-		c.regexes = make(map[string]textTest)
+	if *cache == nil {
+		*cache = make(map[string]*textTest)
 	}
-	c.regexes[source] = test
-	return test, nil
+	(*cache)[key] = &test
+	return &test, nil
+}
+
+func regexCost(re *syntax.Regexp, limit int) int {
+	if limit <= 0 {
+		return -1
+	}
+	cost, copies := 1, 1
+	switch re.Op {
+	case syntax.OpLiteral, syntax.OpCharClass:
+		cost = max(1, len(re.Rune))
+	case syntax.OpConcat:
+		cost = 0
+	case syntax.OpAlternate:
+		cost = len(re.Sub) - 1
+	case syntax.OpCapture, syntax.OpStar:
+		cost = 2
+	case syntax.OpRepeat:
+		switch {
+		case re.Max == 0:
+			return 1
+		case re.Max > 0:
+			copies, cost = re.Max, re.Max-re.Min
+		case re.Min > 0:
+			copies, cost = re.Min, 1
+		default:
+			cost = 2
+		}
+	}
+	if cost > limit {
+		return -1
+	}
+	for _, sub := range re.Sub {
+		child := regexCost(sub, (limit-cost)/copies)
+		if child < 0 {
+			return -1
+		}
+		cost += child * copies
+	}
+	return cost
 }
 
 func literalTest(re *syntax.Regexp) (textTest, bool) {
 	for re.Op == syntax.OpCapture {
 		re = re.Sub[0]
 	}
+	if matchesEmptyAnywhere(re) {
+		return textTest{kind: textContains}, true
+	}
 	if re.Op == syntax.OpAlternate {
-		test := textTest{kind: textContainsAny}
+		test := textTest{kind: textContainsAny, alternatives: make([]exactLiteral, len(re.Sub))}
 		for i, branch := range re.Sub {
 			literal, fold, ok := literalParts(concatParts(branch))
 			if !ok || i > 0 && fold != test.fold {
 				return textTest{}, false
 			}
-			if literal == "" {
-				return textTest{kind: textContains}, true
+			test.alternatives[i].needle, test.fold = literal, fold
+		}
+		if test.fold {
+			test.foldedAlternatives = make([]foldedLiteral, len(test.alternatives))
+			for i, alternative := range test.alternatives {
+				test.foldedAlternatives[i] = compileFoldedLiteral(alternative.needle)
 			}
-			test.alternatives, test.fold = append(test.alternatives, literal), fold
+			test.alternatives = nil
+		} else {
+			for i, alternative := range test.alternatives {
+				test.alternatives[i] = newExactLiteral(alternative.needle)
+			}
 		}
 		return test, true
 	}
@@ -108,7 +173,7 @@ func literalTest(re *syntax.Regexp) (textTest, bool) {
 	if !ok {
 		return textTest{}, false
 	}
-	test := textTest{kind: textContains, fold: fold, literal: literal}
+	test := textTest{kind: textContains, fold: fold, literal: exactLiteral{needle: literal}}
 	switch {
 	case begin && end:
 		test.kind = textEqual
@@ -116,8 +181,31 @@ func literalTest(re *syntax.Regexp) (textTest, bool) {
 		test.kind = textPrefix
 	case end:
 		test.kind = textSuffix
+	case !fold:
+		test.literal = newExactLiteral(literal)
 	}
 	return test, true
+}
+
+func matchesEmptyAnywhere(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpEmptyMatch, syntax.OpStar, syntax.OpQuest:
+		return true
+	case syntax.OpCapture, syntax.OpPlus:
+		return matchesEmptyAnywhere(re.Sub[0])
+	case syntax.OpRepeat:
+		return re.Min == 0 || matchesEmptyAnywhere(re.Sub[0])
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			if !matchesEmptyAnywhere(sub) {
+				return false
+			}
+		}
+		return true
+	case syntax.OpAlternate:
+		return slices.ContainsFunc(re.Sub, matchesEmptyAnywhere)
+	}
+	return false
 }
 
 func concatParts(re *syntax.Regexp) []*syntax.Regexp {
@@ -131,25 +219,40 @@ func concatParts(re *syntax.Regexp) []*syntax.Regexp {
 }
 
 func literalParts(parts []*syntax.Regexp) (literal string, fold, ok bool) {
-	var runes []rune
+	var joined strings.Builder
 	for _, part := range parts {
-		for part.Op == syntax.OpCapture {
+		count := 1
+		for part.Op == syntax.OpCapture || part.Op == syntax.OpRepeat {
+			if part.Op == syntax.OpRepeat {
+				if part.Min != part.Max {
+					return "", false, false
+				}
+				count *= part.Min
+				if count == 0 {
+					break
+				}
+			}
 			part = part.Sub[0]
 		}
-		switch part.Op {
-		case syntax.OpEmptyMatch:
+		if count == 0 || part.Op == syntax.OpEmptyMatch {
 			continue
-		case syntax.OpLiteral:
-		default:
-			return "", false, false
 		}
 		partFold := part.Flags&syntax.FoldCase != 0
-		if len(runes) > 0 && partFold != fold || !literalRunes(part.Rune, partFold) {
+		if part.Op != syntax.OpLiteral || joined.Len() > 0 && partFold != fold || !literalRunes(part.Rune, partFold) {
 			return "", false, false
 		}
-		runes, fold = append(runes, part.Rune...), partFold
+		fold = partFold
+		if len(parts) == 1 {
+			return strings.Repeat(string(part.Rune), count), fold, true
+		}
+		joined.Grow(count * len(part.Rune))
+		for range count {
+			for _, r := range part.Rune {
+				joined.WriteRune(r)
+			}
+		}
 	}
-	return string(runes), fold, true
+	return joined.String(), fold, true
 }
 
 func literalRunes(runes []rune, fold bool) bool {
@@ -174,52 +277,30 @@ func beginsText(re *syntax.Regexp) bool {
 	}
 }
 
-func requiredLiteral(re *syntax.Regexp) ([]rune, bool) {
+func requiredLiteral(re *syntax.Regexp) (best string, bestFold bool) {
 	switch re.Op {
 	case syntax.OpLiteral:
 		fold := re.Flags&syntax.FoldCase != 0
 		if literalRunes(re.Rune, fold) {
-			return re.Rune, fold
+			return string(re.Rune), fold
 		}
 	case syntax.OpCapture, syntax.OpPlus:
 		return requiredLiteral(re.Sub[0])
-	case syntax.OpConcat:
-		var (
-			best, run         []rune
-			bestFold, runFold bool
-		)
-		for _, sub := range re.Sub {
-			fold := sub.Flags&syntax.FoldCase != 0
-			if sub.Op == syntax.OpLiteral && literalRunes(sub.Rune, fold) {
-				if len(run) > 0 && fold != runFold {
-					best, bestFold = betterLiteral(best, bestFold, run, runFold)
-					run = nil
-				}
-				run, runFold = append(run, sub.Rune...), fold
-				continue
+	case syntax.OpRepeat:
+		if re.Min > 0 {
+			literal, fold := requiredLiteral(re.Sub[0])
+			if re.Sub[0].Op == syntax.OpLiteral {
+				literal = strings.Repeat(literal, re.Min)
 			}
-			best, bestFold = betterLiteral(best, bestFold, run, runFold)
-			run = nil
-			required, requiredFold := requiredLiteral(sub)
-			best, bestFold = betterLiteral(best, bestFold, required, requiredFold)
+			return literal, fold
 		}
-		return betterLiteral(best, bestFold, run, runFold)
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			candidate, fold := requiredLiteral(sub)
+			if len(candidate) > len(best) || len(candidate) == len(best) && bestFold && !fold {
+				best, bestFold = candidate, fold
+			}
+		}
 	}
-	return nil, false
-}
-
-func betterLiteral(current []rune, currentFold bool, candidate []rune, candidateFold bool) ([]rune, bool) {
-	currentSize, candidateSize := runesSize(current), runesSize(candidate)
-	if candidateSize > currentSize || candidateSize == currentSize && candidateSize > 0 && currentFold && !candidateFold {
-		return candidate, candidateFold
-	}
-	return current, currentFold
-}
-
-func runesSize(runes []rune) int {
-	var size int
-	for _, r := range runes {
-		size += utf8.RuneLen(r)
-	}
-	return size
+	return best, bestFold
 }

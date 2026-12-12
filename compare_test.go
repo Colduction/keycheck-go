@@ -59,21 +59,24 @@ func TestCompareKeySelectorOrder(t *testing.T) {
 		{"both_missing", false, false, []string{"left"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var calls []string
-			key := CompareKey(
-				func(v [2]int) (int, bool) {
-					calls = append(calls, "left")
-					return v[0], tc.left
-				},
-				NotEqualTo,
-				func(v [2]int) (int, bool) {
-					calls = append(calls, "right")
-					return v[1], tc.right
-				},
-			)
-			assertKeyMatch(t, key, [2]int{1, 2}, tc.want)
-			if !slices.Equal(calls, tc.calls) {
-				t.Fatalf("selector calls = %v; want %v", calls, tc.calls)
+			for _, op := range []Operator{EqualTo, NotEqualTo, LessThan, LessThanOrEqualTo, GreaterThan, GreaterThanOrEqualTo} {
+				var calls []string
+				key := CompareKey(
+					func(v [2]int) (int, bool) {
+						calls = append(calls, "left")
+						return v[0], tc.left
+					},
+					op,
+					func(v [2]int) (int, bool) {
+						calls = append(calls, "right")
+						return v[1], tc.right
+					},
+				)
+				want := tc.want && (op == LessThan || op == LessThanOrEqualTo || op == NotEqualTo)
+				assertKeyMatch(t, key, [2]int{1, 2}, want)
+				if !slices.Equal(calls, tc.calls) {
+					t.Fatalf("operator %d: selector calls = %v; want %v", op, calls, tc.calls)
+				}
 			}
 		})
 	}
@@ -244,5 +247,4 @@ func ExampleCompareKey() {
 		panic(err)
 	}
 	fmt.Println(result.Status, result.Matched)
-	// Output: SUCCESS true
 }

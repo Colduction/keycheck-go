@@ -20,7 +20,9 @@ func TestCanonicalFoldUnicode(t *testing.T) {
 		if got := canonicalFold(r); got != want {
 			t.Fatalf("canonicalFold(%U) = %U; want %U", r, got, want)
 		}
-		// foldedLiteral stores each orbit in four slots.
+		if r >= utf8.RuneSelf && want < utf8.RuneSelf && r != 'K' && r != 'ſ' {
+			t.Fatalf("unexpected non-ASCII fold %U of %U", r, want)
+		}
 		if size > 4 {
 			t.Fatalf("simple folding orbit of %U has %d runes; want at most 4", r, size)
 		}
@@ -211,6 +213,66 @@ func TestFoldedSearchPhases(t *testing.T) {
 			needle = value[start:min(len(value), start+1+random.IntN(8))]
 		}
 		assertFoldedSearch(t, value, needle)
+	}
+}
+
+func TestFoldedLongLiterals(t *testing.T) {
+	for _, needle := range []string{
+		distinctRunes(8192),
+		strings.Repeat("\xff", 1024),
+		strings.Repeat("ks", 1024),
+		strings.Repeat("kKKsSſ", 1024) + "α1β2γ3",
+	} {
+		value := strings.NewReplacer("k", "K", "s", "ſ", "\xff", "�").Replace(needle)
+		assertFoldedSearch(t, value, needle)
+		assertFoldedSearch(t, "."+value+".", needle)
+		assertFoldedSearch(t, value[:len(value)-1], needle)
+	}
+}
+
+func TestFoldedDenseCandidates(t *testing.T) {
+	for _, needle := range []string{"aaaaaaab", "AAAAAAAK", "???????!", "ΔΔΔΔΔΔΔβ"} {
+		pattern := []rune(needle)
+		miss := strings.Repeat(string(pattern[:3])+string(pattern[7]), 256)
+		hit := strings.ToUpper(needle)
+		hit = strings.ReplaceAll(hit, "K", "K")
+		assertFoldedSearch(t, miss, needle)
+		assertFoldedSearch(t, miss+hit, needle)
+		assertFoldedSearch(t, miss+"\xff"+hit+".", needle)
+	}
+}
+
+func distinctRunes(n int) string {
+	var s strings.Builder
+	for i := range n {
+		s.WriteRune('一' + rune(i))
+	}
+	return s.String()
+}
+
+func BenchmarkCompileFolded(b *testing.B) {
+	for _, tc := range []struct {
+		name, pattern string
+	}{
+		{"short", "Creekside"},
+		{"repeated", strings.Repeat("x", 4096)},
+		{"distinct", distinctRunes(4096)},
+	} {
+		for _, op := range []Operator{EqualTo, Contains} {
+			chain := Chain[string]{Status: Success, Keys: []Key[string]{StringKey(benchmarkString, op, tc.pattern, IgnoreCase)}}
+			name := "EqualTo"
+			if op == Contains {
+				name = "Contains"
+			}
+			b.Run(tc.name+"/"+name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := Compile(chain); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }
 

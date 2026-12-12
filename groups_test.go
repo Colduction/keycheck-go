@@ -2,11 +2,156 @@ package keycheck
 
 import (
 	"errors"
+	"fmt"
 	"math/bits"
 	"strings"
 	"sync"
 	"testing"
 )
+
+type formattedFailure string
+
+func (e *formattedFailure) Error() string {
+	return string(*e)
+}
+
+func (e *formattedFailure) Format(s fmt.State, verb rune) {
+	fmt.Fprintf(s, "%c=%s", verb, string(*e))
+}
+
+func TestGroupErrorUnwrap(t *testing.T) {
+	failure := formattedFailure("original")
+	miss := CustomKey(func(int) (bool, error) { return false, nil })
+	keys := make([]Key[int], 101)
+	for i := range keys {
+		keys[i] = miss
+	}
+	keys[100] = Not(CustomKey(func(int) (bool, error) { return true, &failure }))
+	group := Any(miss, Any(keys...))
+	program := MustCompile(Chain[int]{Status: Success, Keys: []Key[int]{miss, group}})
+	_, trace, err := program.AppendTrace(nil, 0, None)
+	failure = "changed"
+	if !errors.Is(err, &failure) || len(trace) != 2 || trace[1].Err != errors.Unwrap(err) {
+		t.Fatalf("AppendTrace = %+v, %v", trace, err)
+	}
+	for _, want := range []string{
+		"keycheck: chain 0 key 1: group key 1: group key 100: group key 0: v=original",
+		"group key 1: group key 100: group key 0: v=original",
+		"group key 100: group key 0: v=original",
+		"group key 0: v=original",
+	} {
+		if err == nil || err.Error() != want {
+			t.Fatalf("error = %v, want %q", err, want)
+		}
+		err = errors.Unwrap(err)
+	}
+	if err != &failure {
+		t.Fatalf("unwrapped error = %v, want original error", err)
+	}
+}
+
+func TestGroupErrorDepth(t *testing.T) {
+	const depth = 1024
+	var key Key[bool]
+	for range depth {
+		key = Not(key)
+	}
+	_, err := (Compiler{MaxDepth: depth + 1}).Compile(Chain[bool]{Status: Success, Keys: []Key[bool]{key}})
+	want := "keycheck: chain 0 key 0: " + strings.Repeat("group key 0: ", depth) + ErrInvalidKey.Error()
+	if !errors.Is(err, ErrInvalidKey) || err.Error() != want {
+		t.Fatalf("deeply nested compile error = %v", err)
+	}
+}
+
+func TestGroupKeyBudget(t *testing.T) {
+	leaf := CustomKey(func(int) (bool, error) { return true, nil })
+	group := All(leaf, leaf)
+	chain := Chain[int]{Status: Success, Keys: []Key[int]{leaf, Any(group, leaf), Not(leaf)}}
+	for _, tt := range []struct {
+		limit int
+		key   int
+		path  string
+	}{
+		{2, -1, ""},
+		{3, 1, ""},
+		{4, 1, ""},
+		{5, 1, "group key 0: "},
+		{6, 1, "group key 0: "},
+		{7, 2, "group key 0: "},
+	} {
+		program, err := (Compiler{MaxKeys: tt.limit}).Compile(chain)
+		location, ok := errors.AsType[*CompileError](err)
+		if program != nil || !errors.Is(err, ErrTooManyKeys) || !ok || location.Chain != 0 || location.Key != tt.key || location.Err.Error() != tt.path+ErrTooManyKeys.Error() {
+			t.Fatalf("limit %d: Compile = %v, %v, want key %d with path %q", tt.limit, program, err, tt.key, tt.path)
+		}
+	}
+	program, err := (Compiler{MaxKeys: 8}).Compile(chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := program.Evaluate(0, None); err != nil || !got.Matched {
+		t.Fatalf("Evaluate = %+v, %v", got, err)
+	}
+}
+
+func BenchmarkGroupError(b *testing.B) {
+	failure := errors.New("child failed")
+	for _, depth := range []int{1, 63, 1023} {
+		key := CustomKey(func(int) (bool, error) { return false, failure })
+		for range depth {
+			key = Not(key)
+		}
+		program, err := (Compiler{MaxDepth: depth + 1}).Compile(Chain[int]{Status: Success, Keys: []Key[int]{key}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(fmt.Sprintf("depth=%d", depth), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_, err = program.Evaluate(0, None)
+				_ = err.Error()
+			}
+			if !errors.Is(err, failure) {
+				b.Fatal(err)
+			}
+		})
+	}
+}
+
+func BenchmarkGroupCompile(b *testing.B) {
+	leaf := CustomKey(func(bool) (bool, error) { return true, nil })
+	keys := make([]Key[bool], 4096-64)
+	for i := range keys {
+		keys[i] = leaf
+	}
+	compiler := Compiler{MaxKeys: 4096}
+	zero := AtLeast(0, keys...)
+	all := All(keys...)
+	for range 63 {
+		keys[0] = All(keys...)
+	}
+	for _, tc := range []struct {
+		name string
+		key  Key[bool]
+		want error
+	}{
+		{"zero", zero, nil},
+		{"all", all, nil},
+		{"over_limit", keys[0], ErrTooManyKeys},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			chain := Chain[bool]{Status: Success, Keys: []Key[bool]{tc.key}}
+			var err error
+			b.ReportAllocs()
+			for b.Loop() {
+				_, err = compiler.Compile(chain)
+			}
+			if !errors.Is(err, tc.want) {
+				b.Fatalf("Compile error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
 
 func TestGroupsTruthTables(t *testing.T) {
 	keys := make([]Key[uint8], 3)

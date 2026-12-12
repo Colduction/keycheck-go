@@ -2,12 +2,70 @@ package keycheck
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func TestSharedTextPlans(t *testing.T) {
+	selector := func(value string) (string, bool) { return value, true }
+	bytes := func(value string) ([]byte, bool) { return []byte(value), true }
+	for _, pattern := range []string{"key", "Key", "σ", "\xff", ""} {
+		for _, first := range []Operator{EqualTo, StartsWith, EndsWith, Contains} {
+			program := MustCompile(Chain[string]{Status: Success, Mode: And, Keys: []Key[string]{
+				StringKey(selector, first, pattern, IgnoreCase),
+				BytesKey(bytes, Contains, []byte(pattern), IgnoreCase),
+				StringKey(selector, EqualTo, pattern, IgnoreCase),
+			}})
+			if got, err := program.Evaluate(pattern, None); err != nil || !got.Matched {
+				t.Fatalf("pattern %q, first operator %v: got %+v, %v", pattern, first, got, err)
+			}
+		}
+	}
+	for _, pattern := range []string{"alpha|beta", "(?i)alpha|beta", "alpha", "(?i)alpha"} {
+		program := MustCompile(
+			Chain[string]{Status: Success, Keys: []Key[string]{StringKey(selector, MatchesRegex, pattern)}},
+			Chain[string]{Status: Fail, Keys: []Key[string]{BytesKey(bytes, DoesNotMatchRegex, []byte(pattern))}},
+		)
+		re := regexp.MustCompile(pattern)
+		for _, input := range []string{"ALPHA", "alpha", "Beta", "beta", ""} {
+			matches, err := program.AppendMatches(nil, input)
+			if err != nil || len(matches) != 1 || (matches[0].Status == Success) != re.MatchString(input) {
+				t.Fatalf("pattern %q, input %q: matches = %v, %v", pattern, input, matches, err)
+			}
+		}
+	}
+}
+
+func BenchmarkCompileTextPlans(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		key  Key[string]
+	}{
+		{"comparison", StringKey(benchmarkString, EqualTo, "ready", IgnoreCase)},
+		{"contains", StringKey(benchmarkString, Contains, strings.Repeat("data", 32), IgnoreCase)},
+		{"alternation", StringKey(benchmarkString, MatchesRegex, "ready|done|waiting")},
+		{"folded_alternation", StringKey(benchmarkString, MatchesRegex, "ready|done|waiting", IgnoreCase)},
+	} {
+		for _, n := range []int{1, 128} {
+			b.Run(fmt.Sprintf("%s/keys=%d", tc.name, n), func(b *testing.B) {
+				chain := Chain[string]{Status: Success, Keys: make([]Key[string], n)}
+				for i := range chain.Keys {
+					chain.Keys[i] = tc.key
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := Compile(chain); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestStringKeyAndBytesKey(t *testing.T) {
 	tests := []struct {

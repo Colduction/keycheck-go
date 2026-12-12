@@ -20,7 +20,7 @@ import (
 // Options are copied into the key's configuration before returning.
 // [Compile] reports a nil selector, unsupported operator, invalid option, or invalid pattern.
 func StringKey[T any, V ~string](left Selector[T, V], op Operator, right V, options ...TextOption) Key[T] {
-	return textKey(left, op, string(right), options)
+	return textKey(left, op, right, options)
 }
 
 // BytesKey compares the bytes selected by left with a private copy of right made before returning.
@@ -31,71 +31,77 @@ func StringKey[T any, V ~string](left Selector[T, V], op Operator, right V, opti
 // Evaluation borrows selected bytes only for the duration of the call.
 // [Compile] reports a nil selector, unsupported operator, invalid option, or invalid pattern.
 func BytesKey[T any, V ~[]byte](left Selector[T, V], op Operator, right V, options ...TextOption) Key[T] {
-	var expected string
-	if op != Exists && op != DoesNotExist {
-		expected = string(right)
-	}
-	return textKey(left, op, expected, options)
+	return textKey(left, op, right, options)
 }
 
-func textKey[T any, V ~string | ~[]byte](left Selector[T, V], op Operator, right string, options []TextOption) Key[T] {
-	ignoreCase, optionErr := parseTextOptions(options)
-	if op == Exists || op == DoesNotExist {
-		right = ""
+func invalidKey[T any](err error) Key[T] {
+	return Key[T]{compile: func(*compiler) (predicate[T], error) { return nil, err }}
+}
+
+func presenceKey[T, V any](left Selector[T, V], want bool) Key[T] {
+	return CustomKey(func(input T) (bool, error) {
+		_, present := left(input)
+		return present == want, nil
+	})
+}
+
+func textKey[T any, V ~string | ~[]byte](left Selector[T, V], op Operator, right V, options []TextOption) Key[T] {
+	if left == nil {
+		return invalidKey[T](ErrInvalidKey)
 	}
-	return Key[T]{compile: func(c *compiler) (predicate[T], error) {
-		if left == nil {
-			return nil, ErrInvalidKey
-		}
-		if optionErr != nil {
-			return nil, optionErr
-		}
-		want := true
-		test := textTest{literal: right, fold: ignoreCase}
-		switch op {
-		case Exists, DoesNotExist:
-			exists := op == Exists
-			return func(input T) (bool, error) {
-				_, present := left(input)
-				return present == exists, nil
-			}, nil
-		case NotEqualTo:
-			want = false
-			fallthrough
-		case EqualTo:
-			test.kind = textEqual
-		case DoesNotContain:
-			want = false
-			fallthrough
-		case Contains:
-			test.kind = textContains
-		case DoesNotStartWith:
-			want = false
-			fallthrough
-		case StartsWith:
-			test.kind = textPrefix
-		case DoesNotEndWith:
-			want = false
-			fallthrough
-		case EndsWith:
-			test.kind = textSuffix
-		case DoesNotMatchRegex:
-			want = false
-			fallthrough
-		case MatchesRegex:
-			var err error
-			if test, err = c.regexTest(right, ignoreCase); err != nil {
+	fold, err := parseTextOptions(options)
+	if err != nil {
+		return invalidKey[T](err)
+	}
+	var kind textKind
+	switch op {
+	case Exists, DoesNotExist:
+		return presenceKey(left, op == Exists)
+	case EqualTo, NotEqualTo:
+		kind = textEqual
+	case Contains, DoesNotContain:
+		kind = textContains
+	case StartsWith, DoesNotStartWith:
+		kind = textPrefix
+	case EndsWith, DoesNotEndWith:
+		kind = textSuffix
+	case MatchesRegex, DoesNotMatchRegex:
+		pattern := string(right)
+		return Key[T]{compile: func(c *compiler) (predicate[T], error) {
+			if err := c.reservePattern(len(pattern)); err != nil {
 				return nil, err
 			}
-		default:
-			return nil, ErrInvalidOperator
+			test, err := c.regexTest(pattern, fold)
+			if err != nil {
+				return nil, err
+			}
+			return c.textPredicate(left, test, op == MatchesRegex), nil
+		}}
+	default:
+		return invalidKey[T](ErrInvalidOperator)
+	}
+	want := op == EqualTo || op == Contains || op == StartsWith || op == EndsWith
+	needle := string(right)
+	if !fold {
+		literal := exactLiteral{needle: needle}
+		if kind == textContains {
+			literal = newExactLiteral(needle)
 		}
-		return textPredicate(left, test, want), nil
+		match := exactPredicate(left, kind, literal, want)
+		size := len(needle)
+		return Key[T]{compile: func(c *compiler) (predicate[T], error) {
+			return match, c.reservePattern(size)
+		}}
+	}
+	return Key[T]{compile: func(c *compiler) (predicate[T], error) {
+		if err := c.reservePattern(len(needle)); err != nil {
+			return nil, err
+		}
+		return c.foldedPredicate(left, kind, needle, want), nil
 	}}
 }
 
-func textPredicate[T any, V ~string | ~[]byte](left Selector[T, V], test textTest, want bool) predicate[T] {
-	right := test.literal
+func (c *compiler) textPredicate[T any, V ~string | ~[]byte](left Selector[T, V], test *textTest, want bool) predicate[T] {
 	if test.kind == textRegex {
 		regex := test.regex
 		return func(input T) (bool, error) {
@@ -105,34 +111,30 @@ func textPredicate[T any, V ~string | ~[]byte](left Selector[T, V], test textTes
 	}
 	if test.kind == textContainsAny {
 		if test.fold {
-			alternatives := make([]foldedLiteral, len(test.alternatives))
-			for i, alternative := range test.alternatives {
-				alternatives[i] = compileFoldedLiteral(alternative)
-			}
+			alternatives := test.foldedAlternatives
 			return func(input T) (bool, error) {
 				value, present := left(input)
 				if !present {
 					return false, nil
 				}
+				text := borrowString(value)
 				for i := range alternatives {
-					if alternatives[i].contains(borrowString(value)) {
+					if alternatives[i].contains(text) {
 						return want, nil
 					}
 				}
 				return !want, nil
 			}
 		}
-		alternatives := make([]exactLiteral, len(test.alternatives))
-		for i, alternative := range test.alternatives {
-			alternatives[i] = newExactLiteral(alternative)
-		}
+		alternatives := test.alternatives
 		return func(input T) (bool, error) {
 			value, present := left(input)
 			if !present {
 				return false, nil
 			}
+			text := borrowString(value)
 			for _, alternative := range alternatives {
-				if alternative.index(borrowString(value)) >= 0 {
+				if alternative.index(text) >= 0 {
 					return want, nil
 				}
 			}
@@ -140,31 +142,50 @@ func textPredicate[T any, V ~string | ~[]byte](left Selector[T, V], test textTes
 		}
 	}
 	if test.fold {
-		folded := compileFoldedLiteral(right)
-		switch test.kind {
-		case textEqual:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return present && folded.equal(borrowString(value)) == want, nil
-			}
-		case textPrefix:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return present && folded.hasPrefix(borrowString(value)) == want, nil
-			}
-		case textSuffix:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return present && folded.hasSuffix(borrowString(value)) == want, nil
-			}
-		default:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return present && folded.contains(borrowString(value)) == want, nil
-			}
+		return c.foldedPredicate(left, test.kind, test.literal.needle, want)
+	}
+	return exactPredicate(left, test.kind, test.literal, want)
+}
+
+func (c *compiler) foldedPredicate[T any, V ~string | ~[]byte](left Selector[T, V], kind textKind, right string, want bool) predicate[T] {
+	folded := c.folded[right]
+	if folded == nil {
+		folded = new(compileFoldedComparison(right))
+		if c.folded == nil {
+			c.folded = make(map[string]*foldedLiteral)
+		}
+		c.folded[right] = folded
+	}
+	if kind == textContains && folded.failure == nil {
+		folded.prepareSearch()
+	}
+	switch kind {
+	case textEqual:
+		return func(input T) (bool, error) {
+			value, present := left(input)
+			return present && folded.equal(borrowString(value)) == want, nil
+		}
+	case textPrefix:
+		return func(input T) (bool, error) {
+			value, present := left(input)
+			return present && folded.hasPrefix(borrowString(value)) == want, nil
+		}
+	case textSuffix:
+		return func(input T) (bool, error) {
+			value, present := left(input)
+			return present && folded.hasSuffix(borrowString(value)) == want, nil
+		}
+	default:
+		return func(input T) (bool, error) {
+			value, present := left(input)
+			return present && folded.contains(borrowString(value)) == want, nil
 		}
 	}
-	switch test.kind {
+}
+
+func exactPredicate[T any, V ~string | ~[]byte](left Selector[T, V], kind textKind, exact exactLiteral, want bool) predicate[T] {
+	right := exact.needle
+	switch kind {
 	case textEqual:
 		return func(input T) (bool, error) {
 			value, present := left(input)
@@ -181,7 +202,6 @@ func textPredicate[T any, V ~string | ~[]byte](left Selector[T, V], test textTes
 			return present && strings.HasSuffix(borrowString(value), right) == want, nil
 		}
 	default:
-		exact := newExactLiteral(right)
 		return func(input T) (bool, error) {
 			value, present := left(input)
 			return present && (exact.index(borrowString(value)) >= 0) == want, nil
@@ -190,7 +210,10 @@ func textPredicate[T any, V ~string | ~[]byte](left Selector[T, V], test textTes
 }
 
 func borrowString[V ~string | ~[]byte](value V) string {
-	return *(*string)(unsafe.Pointer(&value))
+	if unsafe.Sizeof(value) == unsafe.Sizeof("") {
+		return string(value)
+	}
+	return unsafe.String(unsafe.SliceData([]byte(value)), len(value))
 }
 
 // IntKey compares the integer selected by left with right.
@@ -214,45 +237,43 @@ func FloatKey[T any, V ~float32 | ~float64](left Selector[T, V], op Operator, ri
 }
 
 func orderedKey[T any, V cmp.Ordered](left Selector[T, V], op Operator, right V) Key[T] {
-	return Key[T]{compile: func(_ *compiler) (predicate[T], error) {
-		if left == nil {
-			return nil, ErrInvalidKey
-		}
-		switch op {
-		case EqualTo:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return value == right && present, nil
-			}, nil
-		case NotEqualTo:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return value != right && present, nil
-			}, nil
-		case LessThan:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return value < right && present, nil
-			}, nil
-		case LessThanOrEqualTo:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return value <= right && present, nil
-			}, nil
-		case GreaterThan:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return value > right && present, nil
-			}, nil
-		case GreaterThanOrEqualTo:
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				return value >= right && present, nil
-			}, nil
-		default:
-			return nil, ErrInvalidOperator
-		}
-	}}
+	if left == nil {
+		return invalidKey[T](ErrInvalidKey)
+	}
+	switch op {
+	case EqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			return value == right && present, nil
+		})
+	case NotEqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			return value != right && present, nil
+		})
+	case LessThan:
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			return value < right && present, nil
+		})
+	case LessThanOrEqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			return value <= right && present, nil
+		})
+	case GreaterThan:
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			return value > right && present, nil
+		})
+	case GreaterThanOrEqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			return value >= right && present, nil
+		})
+	default:
+		return invalidKey[T](ErrInvalidOperator)
+	}
 }
 
 // BoolKey compares the boolean selected by left with right using [Is] or [IsNot].
@@ -263,18 +284,16 @@ func BoolKey[T any, V ~bool](left Selector[T, V], op Operator, right V) Key[T] {
 	if op == IsNot {
 		right = !right
 	}
-	return Key[T]{compile: func(_ *compiler) (predicate[T], error) {
-		if left == nil {
-			return nil, ErrInvalidKey
-		}
-		if op != Is && op != IsNot {
-			return nil, ErrInvalidOperator
-		}
-		return func(input T) (bool, error) {
-			value, present := left(input)
-			return value == right && present, nil
-		}, nil
-	}}
+	if left == nil {
+		return invalidKey[T](ErrInvalidKey)
+	}
+	if op != Is && op != IsNot {
+		return invalidKey[T](ErrInvalidOperator)
+	}
+	return CustomKey(func(input T) (bool, error) {
+		value, present := left(input)
+		return value == right && present, nil
+	})
 }
 
 // ListKey compares the list selected by left with right.
@@ -287,37 +306,21 @@ func BoolKey[T any, V ~bool](left Selector[T, V], op Operator, right V) Key[T] {
 // Evaluation borrows the selected list only for the duration of the call.
 // [Compile] reports a nil selector or unsupported operator.
 func ListKey[T any, S ~[]V, V comparable](left Selector[T, S], op Operator, right V) Key[T] {
-	if op == Exists || op == DoesNotExist {
-		var zero V
-		right = zero
+	if left == nil {
+		return invalidKey[T](ErrInvalidKey)
 	}
-	return Key[T]{compile: func(_ *compiler) (predicate[T], error) {
-		if left == nil {
-			return nil, ErrInvalidKey
-		}
-		switch op {
-		case Exists, DoesNotExist:
-			want := op == Exists
-			return func(input T) (bool, error) {
-				_, present := left(input)
-				return present == want, nil
-			}, nil
-		case Contains, DoesNotContain:
-			want := op == Contains
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				if !present {
-					return false, nil
-				}
-				if slices.Contains(value, right) {
-					return want, nil
-				}
-				return !want, nil
-			}, nil
-		default:
-			return nil, ErrInvalidOperator
-		}
-	}}
+	switch op {
+	case Exists, DoesNotExist:
+		return presenceKey(left, op == Exists)
+	case Contains, DoesNotContain:
+		want := op == Contains
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			return present && slices.Contains(value, right) == want, nil
+		})
+	default:
+		return invalidKey[T](ErrInvalidOperator)
+	}
 }
 
 // DictionaryKey compares the dictionary selected by left with right.
@@ -332,47 +335,37 @@ func ListKey[T any, S ~[]V, V comparable](left Selector[T, S], op Operator, righ
 // Evaluation borrows the selected map only for the duration of the call.
 // [Compile] reports a nil selector or unsupported operator.
 func DictionaryKey[T any, M ~map[V]V, V comparable](left Selector[T, M], op Operator, right V) Key[T] {
-	if op == Exists || op == DoesNotExist {
-		var zero V
-		right = zero
+	if left == nil {
+		return invalidKey[T](ErrInvalidKey)
 	}
-	return Key[T]{compile: func(_ *compiler) (predicate[T], error) {
-		if left == nil {
-			return nil, ErrInvalidKey
-		}
-		switch op {
-		case Exists, DoesNotExist:
-			want := op == Exists
-			return func(input T) (bool, error) {
-				_, present := left(input)
-				return present == want, nil
-			}, nil
-		case HasKey, DoesNotHaveKey:
-			want := op == HasKey
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				if !present {
-					return false, nil
+	switch op {
+	case Exists, DoesNotExist:
+		return presenceKey(left, op == Exists)
+	case HasKey, DoesNotHaveKey:
+		want := op == HasKey
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			if !present {
+				return false, nil
+			}
+			_, found := value[right]
+			return found == want, nil
+		})
+	case HasValue, DoesNotHaveValue:
+		want := op == HasValue
+		return CustomKey(func(input T) (bool, error) {
+			value, present := left(input)
+			if !present {
+				return false, nil
+			}
+			for _, item := range value {
+				if item == right {
+					return want, nil
 				}
-				_, found := value[right]
-				return found == want, nil
-			}, nil
-		case HasValue, DoesNotHaveValue:
-			want := op == HasValue
-			return func(input T) (bool, error) {
-				value, present := left(input)
-				if !present {
-					return false, nil
-				}
-				for _, item := range value {
-					if item == right {
-						return want, nil
-					}
-				}
-				return !want, nil
-			}, nil
-		default:
-			return nil, ErrInvalidOperator
-		}
-	}}
+			}
+			return !want, nil
+		})
+	default:
+		return invalidKey[T](ErrInvalidOperator)
+	}
 }

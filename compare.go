@@ -13,85 +13,83 @@ import "cmp"
 // [Compile] rejects nil selectors and unsupported operators.
 // Use [BoolKey] for constant boolean comparisons and [CustomKey] for dynamic boolean or regex predicates.
 func CompareKey[T any, V cmp.Ordered](left Selector[T, V], op Operator, right Selector[T, V]) Key[T] {
-	return Key[T]{compile: func(*compiler) (predicate[T], error) {
-		if left == nil || right == nil {
-			return nil, ErrInvalidKey
-		}
-		switch op {
-		case EqualTo:
-			return func(input T) (bool, error) {
-				first, present := left(input)
-				if !present {
-					return false, nil
-				}
-				second, present := right(input)
-				if !present {
-					return false, nil
-				}
-				return first == second, nil
-			}, nil
-		case NotEqualTo:
-			return func(input T) (bool, error) {
-				first, present := left(input)
-				if !present {
-					return false, nil
-				}
-				second, present := right(input)
-				if !present {
-					return false, nil
-				}
-				return first != second, nil
-			}, nil
-		case LessThan:
-			return func(input T) (bool, error) {
-				first, present := left(input)
-				if !present {
-					return false, nil
-				}
-				second, present := right(input)
-				if !present {
-					return false, nil
-				}
-				return first < second, nil
-			}, nil
-		case LessThanOrEqualTo:
-			return func(input T) (bool, error) {
-				first, present := left(input)
-				if !present {
-					return false, nil
-				}
-				second, present := right(input)
-				if !present {
-					return false, nil
-				}
-				return first <= second, nil
-			}, nil
-		case GreaterThan:
-			return func(input T) (bool, error) {
-				first, present := left(input)
-				if !present {
-					return false, nil
-				}
-				second, present := right(input)
-				if !present {
-					return false, nil
-				}
-				return first > second, nil
-			}, nil
-		case GreaterThanOrEqualTo:
-			return func(input T) (bool, error) {
-				first, present := left(input)
-				if !present {
-					return false, nil
-				}
-				second, present := right(input)
-				if !present {
-					return false, nil
-				}
-				return first >= second, nil
-			}, nil
-		default:
-			return nil, ErrInvalidOperator
-		}
-	}}
+	if left == nil || right == nil {
+		return invalidKey[T](ErrInvalidKey)
+	}
+	switch op {
+	case EqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			first, present := left(input)
+			if !present {
+				return false, nil
+			}
+			second, present := right(input)
+			if !present {
+				return false, nil
+			}
+			return first == second, nil
+		})
+	case NotEqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			first, present := left(input)
+			if !present {
+				return false, nil
+			}
+			second, present := right(input)
+			if !present {
+				return false, nil
+			}
+			return first != second, nil
+		})
+	case LessThan:
+		return CustomKey(func(input T) (bool, error) {
+			first, present := left(input)
+			if !present {
+				return false, nil
+			}
+			second, present := right(input)
+			if !present {
+				return false, nil
+			}
+			return first < second, nil
+		})
+	case LessThanOrEqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			first, present := left(input)
+			if !present {
+				return false, nil
+			}
+			second, present := right(input)
+			if !present {
+				return false, nil
+			}
+			return first <= second, nil
+		})
+	case GreaterThan:
+		return CustomKey(func(input T) (bool, error) {
+			first, present := left(input)
+			if !present {
+				return false, nil
+			}
+			second, present := right(input)
+			if !present {
+				return false, nil
+			}
+			return first > second, nil
+		})
+	case GreaterThanOrEqualTo:
+		return CustomKey(func(input T) (bool, error) {
+			first, present := left(input)
+			if !present {
+				return false, nil
+			}
+			second, present := right(input)
+			if !present {
+				return false, nil
+			}
+			return first >= second, nil
+		})
+	default:
+		return invalidKey[T](ErrInvalidOperator)
+	}
 }

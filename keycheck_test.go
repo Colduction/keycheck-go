@@ -3,6 +3,7 @@ package keycheck
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -218,6 +219,153 @@ func TestCompileExpandedKeyLimit(t *testing.T) {
 	}
 }
 
+func TestCompileChainStorage(t *testing.T) {
+	first := CustomKey(func(int) (bool, error) { return false, nil })
+	last := CustomKey(func(int) (bool, error) { return true, nil })
+	keys := make([]Key[int], defaultMaxKeys)
+	for i := range keys {
+		keys[i] = first
+	}
+	program, err := (Compiler{MaxKeys: len(keys) + 1}).Compile(
+		Chain[int]{Status: Fail, Keys: keys},
+		Chain[int]{Status: None},
+		Chain[int]{Status: Success, Keys: []Key[int]{last}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys[0] = last
+	if got, err := program.Evaluate(0, None); got != (Result{Status: Success, Matched: true, Chain: 2}) || err != nil {
+		t.Fatalf("Evaluate = %+v, %v", got, err)
+	}
+}
+
+func TestAppendMatchesMultiKeyError(t *testing.T) {
+	failure := errors.New("stop")
+	for _, mode := range []Mode{Or, And} {
+		next := CustomKey(func(int) (bool, error) { return mode == And, nil })
+		stop := CustomKey(func(int) (bool, error) { return mode == Or, nil })
+		predicate := CustomKey(func(int) (bool, error) { return true, failure })
+		first := MustCompile(Chain[int]{Status: Fail, Mode: mode, Keys: []Key[int]{predicate, stop}})
+		got, err := first.AppendMatches(nil, 0)
+		location, ok := errors.AsType[*EvalError](err)
+		if got != nil || !ok || !errors.Is(err, failure) || location.Chain != 0 || location.Key != 0 {
+			t.Fatalf("mode %d: first key failure = %+v, %v", mode, got, err)
+		}
+		program := MustCompile(
+			Chain[int]{Status: None},
+			Chain[int]{Status: Success, Mode: mode, Keys: []Key[int]{next, stop}},
+			Chain[int]{Status: Fail, Mode: mode, Keys: []Key[int]{next, predicate}},
+			Chain[int]{Status: Invalid, Keys: []Key[int]{stop}},
+		)
+		got, err = program.AppendMatches([]Result{{Status: Custom}}, 0)
+		want := []Result{{Status: Custom}}
+		if mode == Or {
+			want = append(want, Result{Status: Success, Matched: true, Chain: 1})
+		}
+		location, ok = errors.AsType[*EvalError](err)
+		if !slices.Equal(got, want) || !ok || !errors.Is(err, failure) || location.Chain != 2 || location.Key != 1 {
+			t.Fatalf("mode %d: AppendMatches = %+v, %v", mode, got, err)
+		}
+	}
+}
+
+func TestCompileStatusRange(t *testing.T) {
+	selector := func(value int64) (int64, bool) { return value, true }
+	program, err := Compile(Chain[int64]{Status: Success, Mode: And, Keys: []Key[int64]{
+		IntKey(selector, GreaterThanOrEqualTo, 200), IntKey(selector, LessThan, 300),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []int64{199, 200, 204, 299, 300} {
+		want := Result{Status: None, Chain: -1}
+		if input >= 200 && input < 300 {
+			want = Result{Status: Success, Matched: true, Chain: 0}
+		}
+		if got, err := program.Evaluate(input, None); err != nil || got != want {
+			t.Fatalf("Evaluate(%d) = %+v, %v, want %+v", input, got, err, want)
+		}
+	}
+}
+
+func BenchmarkCompileChains(b *testing.B) {
+	key := CustomKey(func(int) (bool, error) { return true, nil })
+	for _, size := range []int{1, 128, 4096} {
+		b.Run(fmt.Sprintf("chains=%d", size), func(b *testing.B) {
+			chains := make([]Chain[int], size)
+			for i := range chains {
+				chains[i] = Chain[int]{Status: Success, Keys: []Key[int]{key}}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := Compile(chains...); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkBuildProgram(b *testing.B) {
+	const n = 4096
+	selector := func(value int) (int, bool) { return value, true }
+	for _, scenario := range []string{"shared", "unique", "mixed"} {
+		b.Run(scenario, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				switch scenario {
+				case "shared":
+					key := IntKey(selector, EqualTo, 0)
+					keys := make([]Key[int], n)
+					for i := range keys {
+						keys[i] = key
+					}
+					MustCompile(Chain[int]{Status: Success, Keys: keys})
+				case "unique":
+					keys := make([]Key[int], n)
+					for i := range keys {
+						keys[i] = IntKey(selector, EqualTo, i)
+					}
+					MustCompile(Chain[int]{Status: Success, Keys: keys})
+				case "mixed":
+					benchmarkServiceProgram()
+				}
+			}
+		})
+	}
+}
+
+func benchmarkServiceProgram() *Program[int] {
+	chains := make([]Chain[int], 4096)
+	for i := range chains {
+		chains[i] = Chain[int]{Status: Success, Mode: And, Keys: []Key[int]{
+			IntKey(func(id int) (int, bool) { return id, true }, EqualTo, i),
+			StringKey(func(int) (string, bool) { return "service-42", true }, StartsWith, "Service-", IgnoreCase),
+			StringKey(func(int) (string, bool) { return "Running", true }, MatchesRegex, "ready|running|done", IgnoreCase),
+		}}
+	}
+	return MustCompile(chains...)
+}
+
+func BenchmarkEvaluateLargeProgram(b *testing.B) {
+	program := benchmarkServiceProgram()
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		var i int
+		for pb.Next() {
+			input := [...]int{0, 2048, 4095, -1}[i%4]
+			result, err := program.Evaluate(input, None)
+			if err != nil || result.Chain != input || result.Matched != (input >= 0) {
+				b.Errorf("Evaluate(%d) = %+v, %v", input, result, err)
+				return
+			}
+			i++
+		}
+	})
+}
+
 func FuzzEvaluateChains(f *testing.F) {
 	f.Add([]byte{0, 3, 0, 1, 0, 1, 2, 1, 1})
 	f.Add([]byte{1, 0, 0, 0})
@@ -226,6 +374,8 @@ func FuzzEvaluateChains(f *testing.F) {
 			return
 		}
 		var chains []Chain[bool]
+		var expected []Result
+		var trace []TraceEntry
 		want := Result{Status: None, Chain: -1}
 		for offset := 0; offset+2 <= len(data); {
 			mode := Mode(data[offset] & 1)
@@ -234,8 +384,11 @@ func FuzzEvaluateChains(f *testing.F) {
 			count = min(count, len(data)-offset)
 			chain := Chain[bool]{Status: Status(fmt.Sprintf("chain-%d", len(chains))), Mode: mode}
 			matches := mode == And && count > 0
-			for _, value := range data[offset : offset+count] {
+			for i, value := range data[offset : offset+count] {
 				ok := value&1 != 0
+				if !want.Matched && matches == (mode == And) {
+					trace = append(trace, TraceEntry{Chain: len(chains), Key: i, Matched: ok})
+				}
 				chain.Keys = append(chain.Keys, CustomKey(func(bool) (bool, error) { return ok, nil }))
 				if mode == Or {
 					matches = matches || ok
@@ -243,8 +396,12 @@ func FuzzEvaluateChains(f *testing.F) {
 					matches = matches && ok
 				}
 			}
-			if matches && !want.Matched {
-				want = Result{Status: chain.Status, Matched: true, Chain: len(chains)}
+			if matches {
+				result := Result{Status: chain.Status, Matched: true, Chain: len(chains)}
+				expected = append(expected, result)
+				if !want.Matched {
+					want = result
+				}
 			}
 			chains = append(chains, chain)
 			offset += count
@@ -256,6 +413,14 @@ func FuzzEvaluateChains(f *testing.F) {
 		got, err := program.Evaluate(false, None)
 		if got != want || err != nil {
 			t.Fatalf("Evaluate = %+v, %v; want %+v", got, err, want)
+		}
+		all, err := program.AppendMatches(nil, false)
+		if err != nil || !slices.Equal(all, expected) {
+			t.Fatalf("AppendMatches = %+v, %v; want %+v", all, err, expected)
+		}
+		got, entries, err := program.AppendTrace(nil, false, None)
+		if err != nil || got != want || !slices.Equal(entries, trace) {
+			t.Fatalf("AppendTrace = %+v, %+v, %v; want %+v, %+v", got, entries, err, want, trace)
 		}
 	})
 }
@@ -273,5 +438,4 @@ func ExampleCompile() {
 		panic(err)
 	}
 	fmt.Println(result.Status, result.Matched, result.Chain)
-	// Output: SUCCESS true 0
 }

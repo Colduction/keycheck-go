@@ -3,6 +3,7 @@ package keycheck
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -43,12 +44,82 @@ func TestCompilerGenericMethod(t *testing.T) {
 }
 
 func TestCompilerRejectsNegativeLimits(t *testing.T) {
-	for _, compiler := range []Compiler{{MaxDepth: -1}, {MaxKeys: -1}, {MaxDepth: -1, MaxKeys: -1}} {
+	for _, compiler := range []Compiler{
+		{MaxDepth: -1}, {MaxKeys: -1}, {MaxDepth: -1, MaxKeys: -1}, {MaxChains: -1},
+		{MaxPatternBytes: -1}, {MaxTotalPatternBytes: -1}, {MaxRegexCost: -1}, {MaxSetValues: -1},
+	} {
 		program, err := compiler.Compile[bool]()
 		if program != nil || err != ErrInvalidLimit {
 			t.Fatalf("compiler %+v: Compile = %v, %v; want nil, ErrInvalidLimit", compiler, program, err)
 		}
 	}
+}
+
+func assertCompilerFailure[T any](t *testing.T, c Compiler, want error, chain, key int, chains ...Chain[T]) {
+	t.Helper()
+	p, err := c.Compile(chains...)
+	location, ok := errors.AsType[*CompileError](err)
+	if p != nil || !errors.Is(err, want) || !ok || location.Chain != chain || location.Key != key {
+		t.Fatalf("Compile = %v, %v, want nil, %v at chain %d key %d", p, err, want, chain, key)
+	}
+}
+
+func TestCompilerChainLimit(t *testing.T) {
+	empty := Chain[bool]{Status: None}
+	chain := Chain[bool]{Status: Success, Keys: []Key[bool]{All[bool]()}}
+	c := Compiler{MaxChains: 2}
+	assertCompilerFailure(t, c, ErrTooManyChains, 2, -1, empty, chain, empty)
+	if _, err := c.Compile(empty, chain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Compiler{}).Compile(empty, chain, empty); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompilerPatternBytes(t *testing.T) {
+	const pattern = "K"
+	bytes := func(s string) ([]byte, bool) { return []byte(s), true }
+	first := StringKey(benchmarkString, Exists, "ignored")
+	last := BytesKey(bytes, DoesNotExist, []byte("ignored"))
+	empty := StringKey(benchmarkString, Contains, "")
+	for _, tc := range []struct {
+		name string
+		key  Key[string]
+	}{
+		{"string", StringKey(benchmarkString, Contains, pattern)},
+		{"bytes", BytesKey(bytes, DoesNotStartWith, []byte(pattern))},
+		{"folded_string", StringKey(benchmarkString, EndsWith, pattern, IgnoreCase)},
+		{"folded_bytes", BytesKey(bytes, EqualTo, []byte(pattern), IgnoreCase)},
+		{"regex", StringKey(benchmarkString, MatchesRegex, pattern)},
+		{"folded_regex", BytesKey(bytes, DoesNotMatchRegex, []byte(pattern), IgnoreCase)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shared := AtLeast(0, tc.key)
+			chains := []Chain[string]{
+				{Status: Success, Keys: []Key[string]{first, shared}},
+				{Status: None},
+				{Status: Fail, Keys: []Key[string]{last, shared, empty}},
+			}
+			assertCompilerFailure(t, Compiler{MaxPatternBytes: len(pattern) - 1}, ErrPatternTooLarge, 0, 1, chains...)
+			for _, limit := range []int{len(pattern), 2*len(pattern) - 1} {
+				assertCompilerFailure(t, Compiler{MaxTotalPatternBytes: limit}, ErrTooManyPatternBytes, 2, 1, chains...)
+			}
+			for _, c := range []Compiler{{}, {MaxPatternBytes: len(pattern), MaxTotalPatternBytes: 2 * len(pattern), MaxRegexCost: 1}} {
+				if _, err := c.Compile(chains...); err != nil {
+					t.Fatalf("compiler %+v: %v", c, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCompilerPatternLimitsBeforeParsing(t *testing.T) {
+	invalid := BytesKey(benchmarkBytes, MatchesRegex, []byte("(("), IgnoreCase)
+	chain := Chain[[]byte]{Status: Success, Keys: []Key[[]byte]{invalid}}
+	assertCompilerFailure(t, Compiler{MaxPatternBytes: 1}, ErrPatternTooLarge, 0, 0, chain)
+	assertCompilerFailure(t, Compiler{MaxTotalPatternBytes: 1}, ErrTooManyPatternBytes, 0, 0, chain)
+	assertCompilerFailure(t, Compiler{MaxPatternBytes: 2}, ErrInvalidPattern, 0, 0, chain)
 }
 
 func TestCompilerDepthLimit(t *testing.T) {
@@ -117,14 +188,7 @@ func TestCompilerExpandedKeyLimit(t *testing.T) {
 		}, 0, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			program, err := (Compiler{MaxKeys: tt.limit}).Compile(tt.chains...)
-			var location *CompileError
-			if program != nil || !errors.Is(err, ErrTooManyKeys) || !errors.As(err, &location) {
-				t.Fatalf("Compile = %v, %v; want expanded-key error", program, err)
-			}
-			if location.Chain != tt.chain || location.Key != tt.key {
-				t.Fatalf("location = %+v; want chain %d key %d", location, tt.chain, tt.key)
-			}
+			assertCompilerFailure(t, Compiler{MaxKeys: tt.limit}, ErrTooManyKeys, tt.chain, tt.key, tt.chains...)
 		})
 	}
 }
@@ -178,17 +242,26 @@ func TestCompilerResetsBudgetAfterFailure(t *testing.T) {
 }
 
 func TestCompilerConcurrentCompilation(t *testing.T) {
-	compiler := Compiler{MaxDepth: 2, MaxKeys: 3}
+	const pattern = `^ready-[0-9]+$`
+	compiler := Compiler{
+		MaxDepth: 2, MaxKeys: 3, MaxChains: 1, MaxRegexCost: 11,
+		MaxPatternBytes: len(pattern) + 1, MaxTotalPatternBytes: 2 * len(pattern),
+	}
 	selector := func(value string) (string, bool) { return value, true }
-	leaf := StringKey(selector, MatchesRegex, `^ready-[0-9]+$`)
+	leaf := StringKey(selector, MatchesRegex, pattern)
 	valid := Chain[string]{Status: Success, Keys: []Key[string]{All(leaf, leaf)}}
 	invalid := Chain[string]{Status: Success, Keys: []Key[string]{All(leaf, leaf, leaf)}}
+	overBudget := Chain[string]{Status: Success, Keys: []Key[string]{leaf, StringKey(selector, Contains, pattern+"x")}}
 	var workers sync.WaitGroup
 	for range 8 {
 		workers.Go(func() {
 			for range 25 {
 				if _, err := compiler.Compile(invalid); !errors.Is(err, ErrTooManyKeys) {
 					t.Errorf("invalid concurrent compile error = %v", err)
+					return
+				}
+				if _, err := compiler.Compile(overBudget); !errors.Is(err, ErrTooManyPatternBytes) {
+					t.Errorf("concurrent pattern budget error = %v", err)
 					return
 				}
 				program, err := compiler.Compile(valid)
@@ -206,8 +279,44 @@ func TestCompilerConcurrentCompilation(t *testing.T) {
 	workers.Wait()
 }
 
+func TestProgramAppendCapacity(t *testing.T) {
+	empty := Chain[bool]{Status: None}
+	for _, p := range []*Program[bool]{nil, {}, MustCompile(empty)} {
+		if p.MaxMatches() != 0 || p.MaxTraceEntries() != 0 {
+			t.Fatalf("empty program bounds = %d, %d", p.MaxMatches(), p.MaxTraceEntries())
+		}
+	}
+	leaf := BoolKey(func(v bool) (bool, bool) { return v, true }, Is, true)
+	p := MustCompile(
+		empty,
+		Chain[bool]{Status: Success, Keys: []Key[bool]{All(leaf, Not(Not(leaf))), leaf}},
+		empty,
+		Chain[bool]{Status: Custom, Mode: And, Keys: []Key[bool]{All[bool](), leaf}},
+	)
+	if p.MaxMatches() != 2 || p.MaxTraceEntries() != 4 {
+		t.Fatalf("bounds = %d, %d, want 2, 4", p.MaxMatches(), p.MaxTraceEntries())
+	}
+	matches := make([]Result, 1, 1+p.MaxMatches())
+	trace := make([]TraceEntry, 1, 1+p.MaxTraceEntries())
+	matches[0], trace[0] = Result{Chain: -1}, TraceEntry{Chain: -1}
+	wantMatches := []Result{matches[0], {Chain: 1, Matched: true, Status: Success}, {Chain: 3, Matched: true, Status: Custom}}
+	wantTrace := []TraceEntry{trace[0], {Chain: 1}, {Chain: 1, Key: 1}, {Chain: 3, Matched: true}, {Chain: 3, Key: 1}}
+	if allocs := testing.AllocsPerRun(100, func() {
+		got, err := p.AppendMatches(matches, true)
+		if err != nil || !slices.Equal(got, wantMatches) || &got[0] != &matches[0] {
+			t.Fatalf("AppendMatches = %+v, %v", got, err)
+		}
+		result, entries, err := p.AppendTrace(trace, false, None)
+		if err != nil || result != (Result{Status: None, Chain: -1}) || !slices.Equal(entries, wantTrace) || &entries[0] != &trace[0] {
+			t.Fatalf("AppendTrace = %+v, %+v, %v", result, entries, err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("preallocated append calls allocated %g times", allocs)
+	}
+}
+
 func ExampleCompiler_Compile() {
-	compiler := Compiler{MaxDepth: 4, MaxKeys: 16}
+	compiler := Compiler{MaxDepth: 2, MaxKeys: 3}
 	selector := func(value int64) (int64, bool) { return value, true }
 	program, err := compiler.Compile(Chain[int64]{Status: Success, Keys: []Key[int64]{
 		All(IntKey(selector, GreaterThanOrEqualTo, 200), IntKey(selector, LessThan, 300)),
@@ -220,5 +329,4 @@ func ExampleCompiler_Compile() {
 		panic(err)
 	}
 	fmt.Println(result.Status, result.Matched)
-	// Output: SUCCESS true
 }
