@@ -25,9 +25,6 @@ func On[T any, V comparable](value V, chains ...Chain[T]) Route[T, V] {
 // IndexOptions customizes indexed compilation. The zero value uses the same
 // defaults as [CompileIndexed]. Configuration is read only during compilation.
 type IndexOptions[V comparable] struct {
-	// Compiler applies one budget across all routes.
-	Compiler Compiler
-
 	// Normalize transforms route values, fallback keys, and present selections
 	// before lookup. Nil uses the original value. The function must be deterministic
 	// and safe for the program's callers. Its costs and panics belong to the caller.
@@ -40,6 +37,9 @@ type IndexOptions[V comparable] struct {
 	// Unknown names an existing route for a present but unmapped selection.
 	// Nil selects no chains. Compilation snapshots the value.
 	Unknown *V
+
+	// Compiler applies one budget across all routes.
+	Compiler Compiler
 
 	// MaxRoutes limits the number of route declarations, including duplicates
 	// and empty routes. Zero allows any count. Negative values are invalid.

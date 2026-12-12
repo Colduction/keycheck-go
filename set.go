@@ -10,21 +10,6 @@ import (
 // The zero value uses Go equality and selects the lookup strategy automatically.
 // Each key snapshots its options. Callbacks retain their captured state.
 type SetOptions[V comparable] struct {
-	// IndexThreshold is the minimum number of supplied values for building a map.
-	// A negative value forces a scan. A positive value of one indexes every
-	// eligible nonempty set. Custom equality, zero-sized values, and values
-	// whose comparisons can encounter interfaces always use a scan.
-	//
-	// Default: automatic selection by size and type when zero.
-	IndexThreshold int
-
-	// IndexCapacity hints at the number of distinct values in an indexed set.
-	// Positive hints are capped at the argument count. Negative values disable
-	// the hint. The index grows to accommodate every distinct value.
-	//
-	// Default: the smaller of 256 and the argument count when zero.
-	IndexCapacity int
-
 	// Normalize transforms each candidate once when compilation first reaches
 	// this key within its set budget. The key shares those results across
 	// compilations. Each evaluation transforms the selected value once when
@@ -43,6 +28,21 @@ type SetOptions[V comparable] struct {
 	//
 	// Default: Go equality when nil.
 	Equal func(selected, candidate V) bool
+
+	// IndexThreshold is the minimum number of supplied values for building a map.
+	// A negative value forces a scan. A positive value of one indexes every
+	// eligible nonempty set. Custom equality, zero-sized values, and values
+	// whose comparisons can encounter interfaces always use a scan.
+	//
+	// Default: automatic selection by size and type when zero.
+	IndexThreshold int
+
+	// IndexCapacity hints at the number of distinct values in an indexed set.
+	// Positive hints are capped at the argument count. Negative values disable
+	// the hint. The index grows to accommodate every distinct value.
+	//
+	// Default: the smaller of 256 and the argument count when zero.
+	IndexCapacity int
 }
 
 // InKey matches when a present selected value equals any supplied value.
