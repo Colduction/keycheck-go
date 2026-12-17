@@ -1,6 +1,7 @@
 package keycheck
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"regexp/syntax"
@@ -58,7 +59,7 @@ func (c *compiler) regexTest(pattern string, ignoreCase bool) (*textTest, error)
 	}
 	tree, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidPattern, err)
+		return nil, invalidPattern(err)
 	}
 	if c.regexBudget != 0 {
 		cost := regexCost(tree, c.regexBudget)
@@ -70,7 +71,7 @@ func (c *compiler) regexTest(pattern string, ignoreCase bool) (*textTest, error)
 	if !ok {
 		re, err := regexp.Compile(pattern)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidPattern, err)
+			return nil, invalidPattern(err)
 		}
 		matcher := &regexMatcher{re: re}
 		if !beginsText(tree) {
@@ -91,6 +92,13 @@ func (c *compiler) regexTest(pattern string, ignoreCase bool) (*textTest, error)
 	}
 	(*cache)[key] = &test
 	return &test, nil
+}
+
+func invalidPattern(err error) error {
+	if parse, ok := errors.AsType[*syntax.Error](err); ok {
+		return fmt.Errorf("%w: %s", ErrInvalidPattern, parse.Code)
+	}
+	return ErrInvalidPattern
 }
 
 func regexCost(re *syntax.Regexp, limit int) int {
@@ -162,6 +170,12 @@ func literalTest(re *syntax.Regexp) (textTest, bool) {
 		return test, true
 	}
 	parts := concatParts(re)
+	for len(parts) > 1 && matchesEmptyAnywhere(parts[0]) {
+		parts = parts[1:]
+	}
+	for len(parts) > 1 && matchesEmptyAnywhere(parts[len(parts)-1]) {
+		parts = parts[:len(parts)-1]
+	}
 	var begin, end bool
 	if len(parts) > 0 && parts[0].Op == syntax.OpBeginText {
 		begin, parts = true, parts[1:]

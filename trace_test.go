@@ -9,20 +9,21 @@ import (
 	"testing"
 )
 
+// TestAppendTraceDecisions checks the order and results of reached keys.
 func TestAppendTraceDecisions(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		mode   Mode
 		values []bool
-		want   Result
 		trace  []TraceEntry
+		want   Result
+		mode   Mode
 	}{
-		{"or_first", Or, []bool{true, false, false}, Result{Status: Success, Matched: true, Chain: 1}, []TraceEntry{{Chain: 1, Key: 0, Matched: true}}},
-		{"or_last", Or, []bool{false, false, true}, Result{Status: Success, Matched: true, Chain: 1}, []TraceEntry{{Chain: 1, Key: 0}, {Chain: 1, Key: 1}, {Chain: 1, Key: 2, Matched: true}}},
-		{"or_no_match", Or, []bool{false, false, false}, Result{Status: None, Chain: -1}, []TraceEntry{{Chain: 1, Key: 0}, {Chain: 1, Key: 1}, {Chain: 1, Key: 2}}},
-		{"and_first", And, []bool{false, true, true}, Result{Status: None, Chain: -1}, []TraceEntry{{Chain: 1, Key: 0}}},
-		{"and_last", And, []bool{true, true, false}, Result{Status: None, Chain: -1}, []TraceEntry{{Chain: 1, Key: 0, Matched: true}, {Chain: 1, Key: 1, Matched: true}, {Chain: 1, Key: 2}}},
-		{"and_all", And, []bool{true, true, true}, Result{Status: Success, Matched: true, Chain: 1}, []TraceEntry{{Chain: 1, Key: 0, Matched: true}, {Chain: 1, Key: 1, Matched: true}, {Chain: 1, Key: 2, Matched: true}}},
+		{name: "or_first", mode: Or, values: []bool{true, false, false}, want: Result{Status: Success, Matched: true, Chain: 1}, trace: []TraceEntry{{Chain: 1, Key: 0, Matched: true}}},
+		{name: "or_last", mode: Or, values: []bool{false, false, true}, want: Result{Status: Success, Matched: true, Chain: 1}, trace: []TraceEntry{{Chain: 1, Key: 0}, {Chain: 1, Key: 1}, {Chain: 1, Key: 2, Matched: true}}},
+		{name: "or_no_match", mode: Or, values: []bool{false, false, false}, want: Result{Status: None, Chain: -1}, trace: []TraceEntry{{Chain: 1, Key: 0}, {Chain: 1, Key: 1}, {Chain: 1, Key: 2}}},
+		{name: "and_first", mode: And, values: []bool{false, true, true}, want: Result{Status: None, Chain: -1}, trace: []TraceEntry{{Chain: 1, Key: 0}}},
+		{name: "and_last", mode: And, values: []bool{true, true, false}, want: Result{Status: None, Chain: -1}, trace: []TraceEntry{{Chain: 1, Key: 0, Matched: true}, {Chain: 1, Key: 1, Matched: true}, {Chain: 1, Key: 2}}},
+		{name: "and_all", mode: And, values: []bool{true, true, true}, want: Result{Status: Success, Matched: true, Chain: 1}, trace: []TraceEntry{{Chain: 1, Key: 0, Matched: true}, {Chain: 1, Key: 1, Matched: true}, {Chain: 1, Key: 2, Matched: true}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var calls []int
@@ -177,6 +178,7 @@ func TestAppendTraceNilAndEmpty(t *testing.T) {
 	}
 }
 
+// TestAppendTraceAllocationsAndConcurrency checks shared evaluation with caller-owned storage.
 func TestAppendTraceAllocationsAndConcurrency(t *testing.T) {
 	selector := func(value int64) (int64, bool) { return value, true }
 	program, err := Compile(
@@ -188,13 +190,13 @@ func TestAppendTraceAllocationsAndConcurrency(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name  string
-		input int64
 		want  Result
+		input int64
 		count int
 	}{
-		{"first_match", 15, Result{Status: Success, Matched: true, Chain: 0}, 2},
-		{"second_match", 5, Result{Status: Custom, Matched: true, Chain: 1}, 2},
-		{"all_miss", 100, Result{Status: None, Chain: -1}, 4},
+		{"first_match", Result{Status: Success, Matched: true, Chain: 0}, 15, 2},
+		{"second_match", Result{Status: Custom, Matched: true, Chain: 1}, 5, 2},
+		{"all_miss", Result{Status: None, Chain: -1}, 100, 4},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dst := make([]TraceEntry, 0, 4)
@@ -245,6 +247,22 @@ func TestAppendTraceAllocationsAndConcurrency(t *testing.T) {
 	workers.Wait()
 }
 
+// TestAppendTraceExample checks the example's result, both decisions, and the backing storage.
+func TestAppendTraceExample(t *testing.T) {
+	selector := func(value int64) (int64, bool) { return value, true }
+	program := MustCompile(Chain[int64]{Status: Success, Mode: And, Keys: []Key[int64]{
+		IntKey(selector, GreaterThanOrEqualTo, 200),
+		IntKey(selector, LessThan, 300),
+	}})
+	var storage [2]TraceEntry
+	result, trace, err := program.AppendTrace(storage[:0], 204, None)
+	want := []TraceEntry{{Chain: 0, Key: 0, Matched: true}, {Chain: 0, Key: 1, Matched: true}}
+	if err != nil || result != (Result{Status: Success, Matched: true, Chain: 0}) || !slices.Equal(trace, want) || &trace[0] != &storage[0] {
+		t.Fatalf("AppendTrace = %+v, %+v, %v", result, trace, err)
+	}
+}
+
+// ExampleProgram_AppendTrace shows the decisions for an integer range check.
 func ExampleProgram_AppendTrace() {
 	selector := func(value int64) (int64, bool) { return value, true }
 	program, err := Compile(Chain[int64]{Status: Success, Mode: And, Keys: []Key[int64]{
@@ -263,8 +281,4 @@ func ExampleProgram_AppendTrace() {
 	for _, entry := range trace {
 		fmt.Println(entry.Chain, entry.Key, entry.Matched)
 	}
-	// Output:
-	// SUCCESS
-	// 0 0 true
-	// 0 1 true
 }

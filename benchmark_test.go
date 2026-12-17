@@ -43,19 +43,19 @@ func benchmarkEvaluate[T any](b *testing.B, program *Program[T], input T, matche
 // BenchmarkEvaluateBody measures reused programs with borrowed string and byte bodies.
 func BenchmarkEvaluateBody(b *testing.B) {
 	cases := []struct {
+		position string
 		size     int
 		keys     int
-		position string
 		match    int
 	}{
-		{256, 1, "first", 0},
-		{256, 1, "miss", -1},
-		{4096, 16, "first", 0},
-		{4096, 16, "middle", 8},
-		{4096, 16, "last", 15},
-		{4096, 16, "miss", -1},
-		{65536, 128, "last", 127},
-		{65536, 128, "miss", -1},
+		{"first", 256, 1, 0},
+		{"miss", 256, 1, -1},
+		{"first", 4096, 16, 0},
+		{"middle", 4096, 16, 8},
+		{"last", 4096, 16, 15},
+		{"miss", 4096, 16, -1},
+		{"last", 65536, 128, 127},
+		{"miss", 65536, 128, -1},
 	}
 	for _, tc := range cases {
 		body := strings.Repeat("x", tc.size-len("present-token")) + "present-token"
@@ -94,16 +94,16 @@ func BenchmarkEvaluateCallbacks(b *testing.B) {
 	for _, count := range []int{1, 16, 128} {
 		for _, tc := range []struct {
 			name    string
-			mode    Mode
 			input   int
+			mode    Mode
 			matched bool
 		}{
-			{"or/first", Or, 0, true},
-			{"or/last", Or, count - 1, true},
-			{"or/miss", Or, -1, false},
-			{"and/first", And, 0, false},
-			{"and/last", And, count - 1, false},
-			{"and/all", And, -1, true},
+			{"or/first", 0, Or, true},
+			{"or/last", count - 1, Or, true},
+			{"or/miss", -1, Or, false},
+			{"and/first", 0, And, false},
+			{"and/last", count - 1, And, false},
+			{"and/all", -1, And, true},
 		} {
 			b.Run(fmt.Sprintf("%s/keys=%d", tc.name, count), func(b *testing.B) {
 				keys := make([]Key[int], count)
@@ -215,11 +215,11 @@ func BenchmarkEvaluateParallel(b *testing.B) {
 	input := []byte(strings.Repeat("x", 4096-len("present-token")) + "present-token")
 	for _, tc := range []struct {
 		name     string
-		operator Operator
 		right    string
+		operator Operator
 	}{
-		{"literal", Contains, "present-token"},
-		{"regex", MatchesRegex, "present-[a-z]+$"},
+		{"literal", "present-token", Contains},
+		{"regex", "present-[a-z]+$", MatchesRegex},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			program := benchmarkCompile(b, Or, []Key[[]byte]{BytesKey(benchmarkBytes, tc.operator, []byte(tc.right))})

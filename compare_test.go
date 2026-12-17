@@ -48,15 +48,15 @@ func TestCompareKey(t *testing.T) {
 func TestCompareKeySelectorOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
+		calls []string
 		left  bool
 		right bool
-		calls []string
 		want  bool
 	}{
-		{"both_present", true, true, []string{"left", "right"}, true},
-		{"left_missing", false, true, []string{"left"}, false},
-		{"right_missing", true, false, []string{"left", "right"}, false},
-		{"both_missing", false, false, []string{"left"}, false},
+		{name: "both_present", left: true, right: true, calls: []string{"left", "right"}, want: true},
+		{name: "left_missing", left: false, right: true, calls: []string{"left"}, want: false},
+		{name: "right_missing", left: true, right: false, calls: []string{"left", "right"}, want: false},
+		{name: "both_missing", left: false, right: false, calls: []string{"left"}, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, op := range []Operator{EqualTo, NotEqualTo, LessThan, LessThanOrEqualTo, GreaterThan, GreaterThanOrEqualTo} {
@@ -89,20 +89,20 @@ func TestCompareKeyConfiguration(t *testing.T) {
 		return 0, false
 	}
 	for _, tc := range []struct {
-		name  string
-		left  Selector[int, int]
-		op    Operator
-		right Selector[int, int]
 		want  error
+		left  Selector[int, int]
+		right Selector[int, int]
+		name  string
+		op    Operator
 	}{
-		{"nil_left", nil, EqualTo, selector, ErrInvalidKey},
-		{"nil_right", selector, EqualTo, nil, ErrInvalidKey},
-		{"both_nil", nil, EqualTo, nil, ErrInvalidKey},
-		{"contains", selector, Contains, selector, ErrInvalidOperator},
-		{"existence", selector, Exists, selector, ErrInvalidOperator},
-		{"regex", selector, MatchesRegex, selector, ErrInvalidOperator},
-		{"boolean", selector, Is, selector, ErrInvalidOperator},
-		{"unknown", selector, Operator(255), selector, ErrInvalidOperator},
+		{name: "nil_left", left: nil, op: EqualTo, right: selector, want: ErrInvalidKey},
+		{name: "nil_right", left: selector, op: EqualTo, right: nil, want: ErrInvalidKey},
+		{name: "both_nil", left: nil, op: EqualTo, right: nil, want: ErrInvalidKey},
+		{name: "contains", left: selector, op: Contains, right: selector, want: ErrInvalidOperator},
+		{name: "existence", left: selector, op: Exists, right: selector, want: ErrInvalidOperator},
+		{name: "regex", left: selector, op: MatchesRegex, right: selector, want: ErrInvalidOperator},
+		{name: "boolean", left: selector, op: Is, right: selector, want: ErrInvalidOperator},
+		{name: "unknown", left: selector, op: Operator(255), right: selector, want: ErrInvalidOperator},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := CompareKey(tc.left, tc.op, tc.right)

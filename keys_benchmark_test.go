@@ -6,20 +6,20 @@ import (
 )
 
 type benchmarkKeyInput struct {
+	dictionary   map[string]string
+	list         []string
 	integer      int64
 	floating     float64
-	boolean      bool
-	list         []string
-	dictionary   map[string]string
 	limit        int64
+	boolean      bool
 	present      bool
 	rightPresent bool
 }
 
 type benchmarkKeyCase struct {
-	name    string
 	key     Key[*benchmarkKeyInput]
 	input   *benchmarkKeyInput
+	name    string
 	matched bool
 }
 
@@ -45,12 +45,12 @@ func benchmarkKeyCases() []benchmarkKeyCase {
 		{"greaterOrEqual", GreaterThanOrEqualTo, 10, 9},
 	} {
 		for _, kind := range []struct {
-			name string
 			key  Key[*benchmarkKeyInput]
+			name string
 		}{
-			{"int", IntKey(integer, operator.op, 10)},
-			{"float", FloatKey(floating, operator.op, 10)},
-			{"compare", CompareKey(integer, operator.op, limit)},
+			{name: "int", key: IntKey(integer, operator.op, 10)},
+			{name: "float", key: FloatKey(floating, operator.op, 10)},
+			{name: "compare", key: CompareKey(integer, operator.op, limit)},
 		} {
 			for _, state := range []struct {
 				name    string
@@ -107,32 +107,32 @@ func benchmarkKeyCases() []benchmarkKeyCase {
 	for _, kind := range []struct {
 		name string
 		keys []struct {
+			key  Key[*benchmarkKeyInput]
 			name string
 			op   Operator
-			key  Key[*benchmarkKeyInput]
 		}
 	}{
 		{"list", []struct {
+			key  Key[*benchmarkKeyInput]
 			name string
 			op   Operator
-			key  Key[*benchmarkKeyInput]
 		}{
-			{"contains", Contains, ListKey(list, Contains, "target")},
-			{"doesNotContain", DoesNotContain, ListKey(list, DoesNotContain, "target")},
-			{"exists", Exists, ListKey(list, Exists, "")},
-			{"doesNotExist", DoesNotExist, ListKey(list, DoesNotExist, "")},
+			{name: "contains", op: Contains, key: ListKey(list, Contains, "target")},
+			{name: "doesNotContain", op: DoesNotContain, key: ListKey(list, DoesNotContain, "target")},
+			{name: "exists", op: Exists, key: ListKey(list, Exists, "")},
+			{name: "doesNotExist", op: DoesNotExist, key: ListKey(list, DoesNotExist, "")},
 		}},
 		{"dictionary", []struct {
+			key  Key[*benchmarkKeyInput]
 			name string
 			op   Operator
-			key  Key[*benchmarkKeyInput]
 		}{
-			{"hasKey", HasKey, DictionaryKey(dictionary, HasKey, "target")},
-			{"doesNotHaveKey", DoesNotHaveKey, DictionaryKey(dictionary, DoesNotHaveKey, "target")},
-			{"hasValue", HasValue, DictionaryKey(dictionary, HasValue, "target")},
-			{"doesNotHaveValue", DoesNotHaveValue, DictionaryKey(dictionary, DoesNotHaveValue, "target")},
-			{"exists", Exists, DictionaryKey(dictionary, Exists, "")},
-			{"doesNotExist", DoesNotExist, DictionaryKey(dictionary, DoesNotExist, "")},
+			{name: "hasKey", op: HasKey, key: DictionaryKey(dictionary, HasKey, "target")},
+			{name: "doesNotHaveKey", op: DoesNotHaveKey, key: DictionaryKey(dictionary, DoesNotHaveKey, "target")},
+			{name: "hasValue", op: HasValue, key: DictionaryKey(dictionary, HasValue, "target")},
+			{name: "doesNotHaveValue", op: DoesNotHaveValue, key: DictionaryKey(dictionary, DoesNotHaveValue, "target")},
+			{name: "exists", op: Exists, key: DictionaryKey(dictionary, Exists, "")},
+			{name: "doesNotExist", op: DoesNotExist, key: DictionaryKey(dictionary, DoesNotExist, "")},
 		}},
 	} {
 		for _, operator := range kind.keys {

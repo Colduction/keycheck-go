@@ -77,6 +77,7 @@ func TestCompilerChainLimit(t *testing.T) {
 	}
 }
 
+// TestCompilerPatternBytes checks per-pattern and cumulative limits across shared keys.
 func TestCompilerPatternBytes(t *testing.T) {
 	const pattern = "K"
 	bytes := func(s string) ([]byte, bool) { return []byte(s), true }
@@ -84,15 +85,18 @@ func TestCompilerPatternBytes(t *testing.T) {
 	last := BytesKey(bytes, DoesNotExist, []byte("ignored"))
 	empty := StringKey(benchmarkString, Contains, "")
 	for _, tc := range []struct {
-		name string
 		key  Key[string]
+		name string
 	}{
-		{"string", StringKey(benchmarkString, Contains, pattern)},
-		{"bytes", BytesKey(bytes, DoesNotStartWith, []byte(pattern))},
-		{"folded_string", StringKey(benchmarkString, EndsWith, pattern, IgnoreCase)},
-		{"folded_bytes", BytesKey(bytes, EqualTo, []byte(pattern), IgnoreCase)},
-		{"regex", StringKey(benchmarkString, MatchesRegex, pattern)},
-		{"folded_regex", BytesKey(bytes, DoesNotMatchRegex, []byte(pattern), IgnoreCase)},
+		{name: "string", key: StringKey(benchmarkString, Contains, pattern)},
+		{name: "string_bytes", key: StringKey(bytes, Contains, pattern)},
+		{name: "folded_string_bytes", key: StringKey(bytes, Contains, pattern, IgnoreCase)},
+		{name: "regex_string_bytes", key: StringKey(bytes, MatchesRegex, pattern)},
+		{name: "bytes", key: BytesKey(bytes, DoesNotStartWith, []byte(pattern))},
+		{name: "folded_string", key: StringKey(benchmarkString, EndsWith, pattern, IgnoreCase)},
+		{name: "folded_bytes", key: BytesKey(bytes, EqualTo, []byte(pattern), IgnoreCase)},
+		{name: "regex", key: StringKey(benchmarkString, MatchesRegex, pattern)},
+		{name: "folded_regex", key: BytesKey(bytes, DoesNotMatchRegex, []byte(pattern), IgnoreCase)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shared := AtLeast(0, tc.key)
@@ -143,6 +147,7 @@ func TestCompilerDepthLimit(t *testing.T) {
 	}
 }
 
+// TestCompilerExpandedKeyLimit checks how nested and shared groups consume the key budget.
 func TestCompilerExpandedKeyLimit(t *testing.T) {
 	leaf := CustomKey(func(bool) (bool, error) { return true, nil })
 	group := All(leaf, leaf)
@@ -164,28 +169,28 @@ func TestCompilerExpandedKeyLimit(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name   string
-		limit  int
 		chains []Chain[bool]
+		limit  int
 		chain  int
 		key    int
 	}{
-		{"root_list_exceeds_budget", 1, []Chain[bool]{{Status: Success, Keys: []Key[bool]{leaf, leaf}}}, 0, -1},
-		{"later_root_list_exceeds_remaining", 2, []Chain[bool]{
+		{name: "root_list_exceeds_budget", limit: 1, chains: []Chain[bool]{{Status: Success, Keys: []Key[bool]{leaf, leaf}}}, chain: 0, key: -1},
+		{name: "later_root_list_exceeds_remaining", limit: 2, chains: []Chain[bool]{
 			{Status: Success, Keys: []Key[bool]{leaf}},
 			{Status: Custom, Keys: []Key[bool]{leaf, leaf}},
-		}, 1, -1},
-		{"nested_expansion_across_chains", 3, []Chain[bool]{
+		}, chain: 1, key: -1},
+		{name: "nested_expansion_across_chains", limit: 3, chains: []Chain[bool]{
 			{Status: Success, Keys: []Key[bool]{leaf}},
 			{Status: Custom, Keys: []Key[bool]{group}},
-		}, 1, 0},
-		{"empty_chain_preserves_error_index", 3, []Chain[bool]{
+		}, chain: 1, key: 0},
+		{name: "empty_chain_preserves_error_index", limit: 3, chains: []Chain[bool]{
 			{Status: Success, Keys: []Key[bool]{group}},
 			{Status: None},
 			{Status: Custom, Keys: []Key[bool]{leaf}},
-		}, 2, -1},
-		{"shared_group_counts_every_occurrence", 5, []Chain[bool]{
+		}, chain: 2, key: -1},
+		{name: "shared_group_counts_every_occurrence", limit: 5, chains: []Chain[bool]{
 			{Status: Success, Keys: []Key[bool]{group, group}},
-		}, 0, 1},
+		}, chain: 0, key: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assertCompilerFailure(t, Compiler{MaxKeys: tt.limit}, ErrTooManyKeys, tt.chain, tt.key, tt.chains...)

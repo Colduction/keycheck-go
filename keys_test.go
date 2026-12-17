@@ -40,15 +40,16 @@ func TestSharedTextPlans(t *testing.T) {
 	}
 }
 
+// BenchmarkCompileTextPlans measures compilation with repeated text patterns.
 func BenchmarkCompileTextPlans(b *testing.B) {
 	for _, tc := range []struct {
-		name string
 		key  Key[string]
+		name string
 	}{
-		{"comparison", StringKey(benchmarkString, EqualTo, "ready", IgnoreCase)},
-		{"contains", StringKey(benchmarkString, Contains, strings.Repeat("data", 32), IgnoreCase)},
-		{"alternation", StringKey(benchmarkString, MatchesRegex, "ready|done|waiting")},
-		{"folded_alternation", StringKey(benchmarkString, MatchesRegex, "ready|done|waiting", IgnoreCase)},
+		{name: "comparison", key: StringKey(benchmarkString, EqualTo, "ready", IgnoreCase)},
+		{name: "contains", key: StringKey(benchmarkString, Contains, strings.Repeat("data", 32), IgnoreCase)},
+		{name: "alternation", key: StringKey(benchmarkString, MatchesRegex, "ready|done|waiting")},
+		{name: "folded_alternation", key: StringKey(benchmarkString, MatchesRegex, "ready|done|waiting", IgnoreCase)},
 	} {
 		for _, n := range []int{1, 128} {
 			b.Run(fmt.Sprintf("%s/keys=%d", tc.name, n), func(b *testing.B) {
@@ -67,73 +68,76 @@ func BenchmarkCompileTextPlans(b *testing.B) {
 	}
 }
 
+// TestStringKeyAndBytesKey checks text comparisons across all selector and pattern combinations.
 func TestStringKeyAndBytesKey(t *testing.T) {
 	tests := []struct {
 		name  string
-		op    Operator
 		left  string
 		right string
+		op    Operator
 		want  bool
 	}{
-		{"equal", EqualTo, "alpha", "alpha", true},
-		{"unequal", EqualTo, "alpha", "beta", false},
-		{"case_sensitive_equal", EqualTo, "Alpha", "alpha", false},
-		{"not_equal", NotEqualTo, "alpha", "beta", true},
-		{"not_equal_same", NotEqualTo, "alpha", "alpha", false},
-		{"contains", Contains, "alpha beta", "beta", true},
-		{"contains_missing", Contains, "alpha beta", "gamma", false},
-		{"case_sensitive_contains", Contains, "Alpha", "alpha", false},
-		{"contains_empty", Contains, "", "", true},
-		{"does_not_contain", DoesNotContain, "alpha", "beta", true},
-		{"does_not_contain_present", DoesNotContain, "alpha", "alpha", false},
-		{"does_not_contain_empty", DoesNotContain, "alpha", "", false},
-		{"empty_exists", Exists, "", "ignored", true},
-		{"empty_does_not_exist", DoesNotExist, "", "ignored", false},
-		{"regex_search", MatchesRegex, "prefix123suffix", `[0-9]+`, true},
-		{"regex_anchors", MatchesRegex, "prefix123suffix", `^[0-9]+$`, false},
-		{"regex_case_sensitive", MatchesRegex, "ALPHA", `alpha`, false},
-		{"regex_case_insensitive", MatchesRegex, "ALPHA", `(?i)alpha`, true},
-		{"regex_multiline", MatchesRegex, "alpha\nbeta", `(?m)^beta$`, true},
-		{"regex_dot_default", MatchesRegex, "alpha\nbeta", `alpha.beta`, false},
-		{"regex_dot_all", MatchesRegex, "alpha\nbeta", `(?s)alpha.beta`, true},
-		{"regex_empty", MatchesRegex, "", ``, true},
-		{"regex_unicode", MatchesRegex, "αβγ", `^\p{Greek}+$`, true},
-		{"regex_negative", DoesNotMatchRegex, "alpha", `[0-9]+`, true},
-		{"regex_negative_match", DoesNotMatchRegex, "alpha123", `[0-9]+`, false},
-		{"regex_negative_empty", DoesNotMatchRegex, "alpha", ``, false},
-		{"binary_equal", EqualTo, "\xff\x00", "\xff\x00", true},
-		{"binary_contains", Contains, "a\xff\x00z", "\xff\x00", true},
+		{"equal", "alpha", "alpha", EqualTo, true},
+		{"unequal", "alpha", "beta", EqualTo, false},
+		{"case_sensitive_equal", "Alpha", "alpha", EqualTo, false},
+		{"not_equal", "alpha", "beta", NotEqualTo, true},
+		{"not_equal_same", "alpha", "alpha", NotEqualTo, false},
+		{"contains", "alpha beta", "beta", Contains, true},
+		{"contains_missing", "alpha beta", "gamma", Contains, false},
+		{"case_sensitive_contains", "Alpha", "alpha", Contains, false},
+		{"contains_empty", "", "", Contains, true},
+		{"does_not_contain", "alpha", "beta", DoesNotContain, true},
+		{"does_not_contain_present", "alpha", "alpha", DoesNotContain, false},
+		{"does_not_contain_empty", "alpha", "", DoesNotContain, false},
+		{"empty_exists", "", "ignored", Exists, true},
+		{"empty_does_not_exist", "", "ignored", DoesNotExist, false},
+		{"regex_search", "prefix123suffix", `[0-9]+`, MatchesRegex, true},
+		{"regex_anchors", "prefix123suffix", `^[0-9]+$`, MatchesRegex, false},
+		{"regex_case_sensitive", "ALPHA", `alpha`, MatchesRegex, false},
+		{"regex_case_insensitive", "ALPHA", `(?i)alpha`, MatchesRegex, true},
+		{"regex_multiline", "alpha\nbeta", `(?m)^beta$`, MatchesRegex, true},
+		{"regex_dot_default", "alpha\nbeta", `alpha.beta`, MatchesRegex, false},
+		{"regex_dot_all", "alpha\nbeta", `(?s)alpha.beta`, MatchesRegex, true},
+		{"regex_empty", "", ``, MatchesRegex, true},
+		{"regex_unicode", "αβγ", `^\p{Greek}+$`, MatchesRegex, true},
+		{"regex_negative", "alpha", `[0-9]+`, DoesNotMatchRegex, true},
+		{"regex_negative_match", "alpha123", `[0-9]+`, DoesNotMatchRegex, false},
+		{"regex_negative_empty", "alpha", ``, DoesNotMatchRegex, false},
+		{"binary_equal", "\xff\x00", "\xff\x00", EqualTo, true},
+		{"binary_contains", "a\xff\x00z", "\xff\x00", Contains, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertKeyMatch(t, StringKey(func(s string) (string, bool) { return s, true }, tt.op, tt.right), tt.left, tt.want)
-			assertKeyMatch(t, BytesKey(func(b []byte) ([]byte, bool) { return b, true }, tt.op, []byte(tt.right)), []byte(tt.left), tt.want)
+			assertKeyMatch(t, StringKey(benchmarkString, tt.op, tt.right), tt.left, tt.want)
+			assertKeyMatch(t, StringKey(benchmarkBytes, tt.op, tt.right), []byte(tt.left), tt.want)
+			assertKeyMatch(t, BytesKey(benchmarkBytes, tt.op, []byte(tt.right)), []byte(tt.left), tt.want)
 		})
 	}
 }
 
+// TestIntKey checks integer comparisons including the signed limits.
 func TestIntKey(t *testing.T) {
 	tests := []struct {
 		name  string
-		op    Operator
 		left  int64
 		right int64
+		op    Operator
 		want  bool
 	}{
-		{"equal", EqualTo, -4, -4, true},
-		{"unequal", EqualTo, -4, 4, false},
-		{"not_equal", NotEqualTo, -4, 4, true},
-		{"not_equal_same", NotEqualTo, -4, -4, false},
-		{"less", LessThan, -4, 0, true},
-		{"less_equal_values", LessThan, 4, 4, false},
-		{"less_or_equal", LessThanOrEqualTo, 4, 4, true},
-		{"less_or_equal_greater", LessThanOrEqualTo, 5, 4, false},
-		{"greater", GreaterThan, 4, -4, true},
-		{"greater_equal_values", GreaterThan, 4, 4, false},
-		{"greater_or_equal", GreaterThanOrEqualTo, 4, 4, true},
-		{"greater_or_equal_less", GreaterThanOrEqualTo, -4, 4, false},
-		{"minimum", LessThan, math.MinInt64, math.MaxInt64, true},
-		{"maximum", GreaterThan, math.MaxInt64, math.MinInt64, true},
+		{"equal", -4, -4, EqualTo, true},
+		{"unequal", -4, 4, EqualTo, false},
+		{"not_equal", -4, 4, NotEqualTo, true},
+		{"not_equal_same", -4, -4, NotEqualTo, false},
+		{"less", -4, 0, LessThan, true},
+		{"less_equal_values", 4, 4, LessThan, false},
+		{"less_or_equal", 4, 4, LessThanOrEqualTo, true},
+		{"less_or_equal_greater", 5, 4, LessThanOrEqualTo, false},
+		{"greater", 4, -4, GreaterThan, true},
+		{"greater_equal_values", 4, 4, GreaterThan, false},
+		{"greater_or_equal", 4, 4, GreaterThanOrEqualTo, true},
+		{"greater_or_equal_less", -4, 4, GreaterThanOrEqualTo, false},
+		{"minimum", math.MinInt64, math.MaxInt64, LessThan, true},
+		{"maximum", math.MaxInt64, math.MinInt64, GreaterThan, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -142,39 +146,40 @@ func TestIntKey(t *testing.T) {
 	}
 }
 
+// TestFloatKey checks ordered comparisons and special floating-point values.
 func TestFloatKey(t *testing.T) {
 	tests := []struct {
 		name  string
-		op    Operator
 		left  float64
 		right float64
+		op    Operator
 		want  bool
 	}{
-		{"equal", EqualTo, 1.25, 1.25, true},
-		{"unequal", EqualTo, 1.25, 1.5, false},
-		{"not_equal", NotEqualTo, 1.25, 1.5, true},
-		{"not_equal_same", NotEqualTo, 1.25, 1.25, false},
-		{"less", LessThan, -1.25, 0, true},
-		{"less_equal_values", LessThan, 1.25, 1.25, false},
-		{"less_or_equal", LessThanOrEqualTo, 1.25, 1.25, true},
-		{"less_or_equal_greater", LessThanOrEqualTo, 1.5, 1.25, false},
-		{"greater", GreaterThan, 1.25, -1.25, true},
-		{"greater_equal_values", GreaterThan, 1.25, 1.25, false},
-		{"greater_or_equal", GreaterThanOrEqualTo, 1.25, 1.25, true},
-		{"greater_or_equal_less", GreaterThanOrEqualTo, -1.25, 1.25, false},
-		{"positive_infinity_equal", EqualTo, math.Inf(1), math.Inf(1), true},
-		{"positive_infinity_not_equal", NotEqualTo, math.Inf(1), math.Inf(1), false},
-		{"negative_infinity", LessThan, math.Inf(-1), -math.MaxFloat64, true},
-		{"infinity_order", GreaterThan, math.Inf(1), math.Inf(-1), true},
-		{"nan_equal", EqualTo, math.NaN(), math.NaN(), false},
-		{"nan_not_equal", NotEqualTo, math.NaN(), math.NaN(), true},
-		{"nan_less", LessThan, math.NaN(), 0, false},
-		{"nan_less_or_equal", LessThanOrEqualTo, math.NaN(), 0, false},
-		{"nan_greater", GreaterThan, math.NaN(), 0, false},
-		{"nan_greater_or_equal", GreaterThanOrEqualTo, math.NaN(), 0, false},
-		{"subnormal_unequal", EqualTo, math.SmallestNonzeroFloat64, 0, false},
-		{"subnormal_not_equal", NotEqualTo, math.SmallestNonzeroFloat64, 0, true},
-		{"signed_zero_equal", EqualTo, math.Copysign(0, -1), 0, true},
+		{"equal", 1.25, 1.25, EqualTo, true},
+		{"unequal", 1.25, 1.5, EqualTo, false},
+		{"not_equal", 1.25, 1.5, NotEqualTo, true},
+		{"not_equal_same", 1.25, 1.25, NotEqualTo, false},
+		{"less", -1.25, 0, LessThan, true},
+		{"less_equal_values", 1.25, 1.25, LessThan, false},
+		{"less_or_equal", 1.25, 1.25, LessThanOrEqualTo, true},
+		{"less_or_equal_greater", 1.5, 1.25, LessThanOrEqualTo, false},
+		{"greater", 1.25, -1.25, GreaterThan, true},
+		{"greater_equal_values", 1.25, 1.25, GreaterThan, false},
+		{"greater_or_equal", 1.25, 1.25, GreaterThanOrEqualTo, true},
+		{"greater_or_equal_less", -1.25, 1.25, GreaterThanOrEqualTo, false},
+		{"positive_infinity_equal", math.Inf(1), math.Inf(1), EqualTo, true},
+		{"positive_infinity_not_equal", math.Inf(1), math.Inf(1), NotEqualTo, false},
+		{"negative_infinity", math.Inf(-1), -math.MaxFloat64, LessThan, true},
+		{"infinity_order", math.Inf(1), math.Inf(-1), GreaterThan, true},
+		{"nan_equal", math.NaN(), math.NaN(), EqualTo, false},
+		{"nan_not_equal", math.NaN(), math.NaN(), NotEqualTo, true},
+		{"nan_less", math.NaN(), 0, LessThan, false},
+		{"nan_less_or_equal", math.NaN(), 0, LessThanOrEqualTo, false},
+		{"nan_greater", math.NaN(), 0, GreaterThan, false},
+		{"nan_greater_or_equal", math.NaN(), 0, GreaterThanOrEqualTo, false},
+		{"subnormal_unequal", math.SmallestNonzeroFloat64, 0, EqualTo, false},
+		{"subnormal_not_equal", math.SmallestNonzeroFloat64, 0, NotEqualTo, true},
+		{"signed_zero_equal", math.Copysign(0, -1), 0, EqualTo, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -192,26 +197,27 @@ func TestBoolKey(t *testing.T) {
 	}
 }
 
+// TestListKey checks whole-element membership and presence for nil and empty lists.
 func TestListKey(t *testing.T) {
 	tests := []struct {
 		name  string
-		op    Operator
-		left  []string
 		right string
+		left  []string
+		op    Operator
 		want  bool
 	}{
-		{"contains", Contains, []string{"alpha", "beta"}, "beta", true},
-		{"missing", Contains, []string{"alpha", "beta"}, "gamma", false},
-		{"whole_elements", Contains, []string{"alpha beta"}, "beta", false},
-		{"case_sensitive", Contains, []string{"Alpha"}, "alpha", false},
-		{"empty_element", Contains, []string{""}, "", true},
-		{"not_contains", DoesNotContain, []string{"alpha"}, "beta", true},
-		{"not_contains_match", DoesNotContain, []string{"alpha"}, "alpha", false},
-		{"nil_exists", Exists, nil, "ignored", true},
-		{"nil_does_not_exist", DoesNotExist, nil, "ignored", false},
-		{"nil_contains_empty", Contains, nil, "", false},
-		{"nil_not_contains", DoesNotContain, nil, "", true},
-		{"empty_exists", Exists, []string{}, "ignored", true},
+		{name: "contains", op: Contains, left: []string{"alpha", "beta"}, right: "beta", want: true},
+		{name: "missing", op: Contains, left: []string{"alpha", "beta"}, right: "gamma", want: false},
+		{name: "whole_elements", op: Contains, left: []string{"alpha beta"}, right: "beta", want: false},
+		{name: "case_sensitive", op: Contains, left: []string{"Alpha"}, right: "alpha", want: false},
+		{name: "empty_element", op: Contains, left: []string{""}, right: "", want: true},
+		{name: "not_contains", op: DoesNotContain, left: []string{"alpha"}, right: "beta", want: true},
+		{name: "not_contains_match", op: DoesNotContain, left: []string{"alpha"}, right: "alpha", want: false},
+		{name: "nil_exists", op: Exists, left: nil, right: "ignored", want: true},
+		{name: "nil_does_not_exist", op: DoesNotExist, left: nil, right: "ignored", want: false},
+		{name: "nil_contains_empty", op: Contains, left: nil, right: "", want: false},
+		{name: "nil_not_contains", op: DoesNotContain, left: nil, right: "", want: true},
+		{name: "empty_exists", op: Exists, left: []string{}, right: "ignored", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -220,35 +226,36 @@ func TestListKey(t *testing.T) {
 	}
 }
 
+// TestDictionaryKey checks key and value membership independently of map presence.
 func TestDictionaryKey(t *testing.T) {
 	tests := []struct {
-		name  string
-		op    Operator
 		left  map[string]string
+		name  string
 		right string
+		op    Operator
 		want  bool
 	}{
-		{"has_key", HasKey, map[string]string{"alpha": "one"}, "alpha", true},
-		{"has_key_empty_value", HasKey, map[string]string{"alpha": ""}, "alpha", true},
-		{"missing_key", HasKey, map[string]string{"alpha": "one"}, "beta", false},
-		{"case_sensitive_key", HasKey, map[string]string{"Alpha": "one"}, "alpha", false},
-		{"not_has_key", DoesNotHaveKey, map[string]string{"alpha": "one"}, "beta", true},
-		{"not_has_key_present", DoesNotHaveKey, map[string]string{"alpha": ""}, "alpha", false},
-		{"has_value", HasValue, map[string]string{"alpha": "one", "beta": "two"}, "two", true},
-		{"missing_value", HasValue, map[string]string{"alpha": "one"}, "two", false},
-		{"whole_value", HasValue, map[string]string{"alpha": "one two"}, "one", false},
-		{"case_sensitive_value", HasValue, map[string]string{"alpha": "One"}, "one", false},
-		{"has_empty_value", HasValue, map[string]string{"alpha": ""}, "", true},
-		{"not_has_value", DoesNotHaveValue, map[string]string{"alpha": "one"}, "two", true},
-		{"not_has_value_present", DoesNotHaveValue, map[string]string{"alpha": "one"}, "one", false},
-		{"nil_exists", Exists, nil, "ignored", true},
-		{"nil_does_not_exist", DoesNotExist, nil, "ignored", false},
-		{"nil_has_key", HasKey, nil, "", false},
-		{"nil_not_has_key", DoesNotHaveKey, nil, "", true},
-		{"nil_has_value", HasValue, nil, "", false},
-		{"nil_not_has_value", DoesNotHaveValue, nil, "", true},
-		{"empty_exists", Exists, map[string]string{}, "ignored", true},
-		{"existence_is_not_membership", Exists, map[string]string{"alpha": "one"}, "missing", true},
+		{name: "has_key", op: HasKey, left: map[string]string{"alpha": "one"}, right: "alpha", want: true},
+		{name: "has_key_empty_value", op: HasKey, left: map[string]string{"alpha": ""}, right: "alpha", want: true},
+		{name: "missing_key", op: HasKey, left: map[string]string{"alpha": "one"}, right: "beta", want: false},
+		{name: "case_sensitive_key", op: HasKey, left: map[string]string{"Alpha": "one"}, right: "alpha", want: false},
+		{name: "not_has_key", op: DoesNotHaveKey, left: map[string]string{"alpha": "one"}, right: "beta", want: true},
+		{name: "not_has_key_present", op: DoesNotHaveKey, left: map[string]string{"alpha": ""}, right: "alpha", want: false},
+		{name: "has_value", op: HasValue, left: map[string]string{"alpha": "one", "beta": "two"}, right: "two", want: true},
+		{name: "missing_value", op: HasValue, left: map[string]string{"alpha": "one"}, right: "two", want: false},
+		{name: "whole_value", op: HasValue, left: map[string]string{"alpha": "one two"}, right: "one", want: false},
+		{name: "case_sensitive_value", op: HasValue, left: map[string]string{"alpha": "One"}, right: "one", want: false},
+		{name: "has_empty_value", op: HasValue, left: map[string]string{"alpha": ""}, right: "", want: true},
+		{name: "not_has_value", op: DoesNotHaveValue, left: map[string]string{"alpha": "one"}, right: "two", want: true},
+		{name: "not_has_value_present", op: DoesNotHaveValue, left: map[string]string{"alpha": "one"}, right: "one", want: false},
+		{name: "nil_exists", op: Exists, left: nil, right: "ignored", want: true},
+		{name: "nil_does_not_exist", op: DoesNotExist, left: nil, right: "ignored", want: false},
+		{name: "nil_has_key", op: HasKey, left: nil, right: "", want: false},
+		{name: "nil_not_has_key", op: DoesNotHaveKey, left: nil, right: "", want: true},
+		{name: "nil_has_value", op: HasValue, left: nil, right: "", want: false},
+		{name: "nil_not_has_value", op: DoesNotHaveValue, left: nil, right: "", want: true},
+		{name: "empty_exists", op: Exists, left: map[string]string{}, right: "ignored", want: true},
+		{name: "existence_is_not_membership", op: Exists, left: map[string]string{"alpha": "one"}, right: "missing", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -298,29 +305,29 @@ func TestBytesKeyPresentNil(t *testing.T) {
 // TestKeysInvalidConfiguration verifies nil selectors and unsupported key configurations.
 func TestKeysInvalidConfiguration(t *testing.T) {
 	tests := []struct {
-		name string
-		key  Key[bool]
 		want error
+		key  Key[bool]
+		name string
 	}{
-		{"string_nil_selector", StringKey[bool](nil, EqualTo, ""), ErrInvalidKey},
-		{"bytes_nil_selector", BytesKey[bool, []byte](nil, EqualTo, nil), ErrInvalidKey},
-		{"int_nil_selector", IntKey[bool](nil, EqualTo, 0), ErrInvalidKey},
-		{"float_nil_selector", FloatKey[bool, float64](nil, EqualTo, 0), ErrInvalidKey},
-		{"bool_nil_selector", BoolKey[bool](nil, Is, false), ErrInvalidKey},
-		{"list_nil_selector", ListKey[bool, []string](nil, Contains, ""), ErrInvalidKey},
-		{"dictionary_nil_selector", DictionaryKey[bool, map[string]string](nil, HasKey, ""), ErrInvalidKey},
-		{"string_invalid_operator", StringKey(func(bool) (string, bool) { return "", true }, GreaterThan, ""), ErrInvalidOperator},
-		{"bytes_invalid_operator", BytesKey(func(bool) ([]byte, bool) { return nil, true }, HasKey, nil), ErrInvalidOperator},
-		{"int_invalid_operator", IntKey(func(bool) (int64, bool) { return 0, true }, Exists, 0), ErrInvalidOperator},
-		{"float_invalid_operator", FloatKey(func(bool) (float64, bool) { return 0, true }, Contains, 0), ErrInvalidOperator},
-		{"bool_invalid_operator", BoolKey(func(bool) (bool, bool) { return false, true }, EqualTo, false), ErrInvalidOperator},
-		{"list_invalid_operator", ListKey(func(bool) ([]string, bool) { return nil, true }, EqualTo, ""), ErrInvalidOperator},
-		{"dictionary_invalid_operator", DictionaryKey(func(bool) (map[string]string, bool) { return nil, true }, Contains, ""), ErrInvalidOperator},
-		{"unknown_operator", StringKey(func(bool) (string, bool) { return "", true }, Operator(255), ""), ErrInvalidOperator},
-		{"string_invalid_regex", StringKey(func(bool) (string, bool) { return "", true }, MatchesRegex, "["), ErrInvalidPattern},
-		{"bytes_invalid_regex", BytesKey(func(bool) ([]byte, bool) { return nil, true }, DoesNotMatchRegex, []byte("[")), ErrInvalidPattern},
-		{"unsupported_lookahead", StringKey(func(bool) (string, bool) { return "", true }, MatchesRegex, "a(?=b)"), ErrInvalidPattern},
-		{"unsupported_backreference", StringKey(func(bool) (string, bool) { return "", true }, MatchesRegex, `(a)\1`), ErrInvalidPattern},
+		{name: "string_nil_selector", key: StringKey[bool, string](nil, EqualTo, ""), want: ErrInvalidKey},
+		{name: "bytes_nil_selector", key: BytesKey[bool, []byte](nil, EqualTo, nil), want: ErrInvalidKey},
+		{name: "int_nil_selector", key: IntKey[bool](nil, EqualTo, 0), want: ErrInvalidKey},
+		{name: "float_nil_selector", key: FloatKey[bool, float64](nil, EqualTo, 0), want: ErrInvalidKey},
+		{name: "bool_nil_selector", key: BoolKey[bool](nil, Is, false), want: ErrInvalidKey},
+		{name: "list_nil_selector", key: ListKey[bool, []string](nil, Contains, ""), want: ErrInvalidKey},
+		{name: "dictionary_nil_selector", key: DictionaryKey[bool, map[string]string](nil, HasKey, ""), want: ErrInvalidKey},
+		{name: "string_invalid_operator", key: StringKey(func(bool) (string, bool) { return "", true }, GreaterThan, ""), want: ErrInvalidOperator},
+		{name: "bytes_invalid_operator", key: BytesKey(func(bool) ([]byte, bool) { return nil, true }, HasKey, nil), want: ErrInvalidOperator},
+		{name: "int_invalid_operator", key: IntKey(func(bool) (int64, bool) { return 0, true }, Exists, 0), want: ErrInvalidOperator},
+		{name: "float_invalid_operator", key: FloatKey(func(bool) (float64, bool) { return 0, true }, Contains, 0), want: ErrInvalidOperator},
+		{name: "bool_invalid_operator", key: BoolKey(func(bool) (bool, bool) { return false, true }, EqualTo, false), want: ErrInvalidOperator},
+		{name: "list_invalid_operator", key: ListKey(func(bool) ([]string, bool) { return nil, true }, EqualTo, ""), want: ErrInvalidOperator},
+		{name: "dictionary_invalid_operator", key: DictionaryKey(func(bool) (map[string]string, bool) { return nil, true }, Contains, ""), want: ErrInvalidOperator},
+		{name: "unknown_operator", key: StringKey(func(bool) (string, bool) { return "", true }, Operator(255), ""), want: ErrInvalidOperator},
+		{name: "string_invalid_regex", key: StringKey(func(bool) (string, bool) { return "", true }, MatchesRegex, "["), want: ErrInvalidPattern},
+		{name: "bytes_invalid_regex", key: BytesKey(func(bool) ([]byte, bool) { return nil, true }, DoesNotMatchRegex, []byte("[")), want: ErrInvalidPattern},
+		{name: "unsupported_lookahead", key: StringKey(func(bool) (string, bool) { return "", true }, MatchesRegex, "a(?=b)"), want: ErrInvalidPattern},
+		{name: "unsupported_backreference", key: StringKey(func(bool) (string, bool) { return "", true }, MatchesRegex, `(a)\1`), want: ErrInvalidPattern},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -417,15 +424,16 @@ func TestRegexKeysWarmAllocations(t *testing.T) {
 	})
 }
 
+// TestKeysConcurrentEvaluation checks a shared program against independently failing keys.
 func TestKeysConcurrentEvaluation(t *testing.T) {
 	type input struct {
+		dictionary map[string]string
 		text       string
 		body       []byte
+		list       []string
 		integer    int64
 		float      float64
 		boolean    bool
-		list       []string
-		dictionary map[string]string
 	}
 	program, err := Compile(Chain[input]{Status: Success, Mode: And, Keys: []Key[input]{
 		StringKey(func(value input) (string, bool) { return value.text, true }, MatchesRegex, `^[a-z]+-[0-9]+$`),
@@ -474,6 +482,7 @@ func TestKeysConcurrentEvaluation(t *testing.T) {
 	workers.Wait()
 }
 
+// FuzzStringAndBytesKeys compares text keys with standard library operations and checks presence rules.
 func FuzzStringAndBytesKeys(f *testing.F) {
 	f.Add([]byte("service ready"), []byte("ready"), uint8(2), true)
 	f.Add([]byte("service ready"), []byte("pending"), uint8(3), false)
@@ -495,8 +504,9 @@ func FuzzStringAndBytesKeys(f *testing.F) {
 		stringProgram, stringErr := Compile(Chain[string]{Status: Success, Keys: []Key[string]{
 			StringKey(func(value string) (string, bool) { return value, present }, op, target),
 		}})
+		selectBytes := func(value []byte) ([]byte, bool) { return value, present }
 		bytesProgram, bytesErr := Compile(Chain[[]byte]{Status: Success, Keys: []Key[[]byte]{
-			BytesKey(func(value []byte) ([]byte, bool) { return value, present }, op, right),
+			BytesKey(selectBytes, op, right),
 		}})
 		var expression *regexp.Regexp
 		if op == MatchesRegex || op == DoesNotMatchRegex {
@@ -531,6 +541,7 @@ func FuzzStringAndBytesKeys(f *testing.F) {
 				want = !expression.MatchString(text)
 			}
 		}
+		assertKeyMatch(t, StringKey(selectBytes, op, target), data, want)
 		stringResult, stringErr := stringProgram.Evaluate(text, None)
 		bytesResult, bytesErr := bytesProgram.Evaluate(data, None)
 		wantResult := Result{Status: None, Chain: -1}

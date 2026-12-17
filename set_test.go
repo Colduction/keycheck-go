@@ -327,6 +327,7 @@ func BenchmarkSetKeys(b *testing.B) {
 	}
 }
 
+// BenchmarkSetThreshold compares scans and indexed lookups with alternating hits and misses.
 func BenchmarkSetThreshold(b *testing.B) {
 	for _, size := range []int{4, 8, 16, 32, 64} {
 		ints := make([]int, size)
@@ -357,7 +358,10 @@ func benchmarkSetThreshold[V comparable](b *testing.B, values []V, miss V) {
 			b.ReportAllocs()
 			var i int
 			for b.Loop() {
-				program.Evaluate(inputs[i%len(inputs)], None)
+				got, err := program.Evaluate(inputs[i%len(inputs)], None)
+				if err != nil || got.Matched != (i%2 == 1) {
+					b.Fatalf("Evaluate at iteration %d = %+v, %v", i, got, err)
+				}
 				i++
 			}
 		})

@@ -11,6 +11,7 @@ import (
 	"testing"
 )
 
+// TestRegexCostLimit checks that compilation charges the full expression before simplification.
 func TestRegexCostLimit(t *testing.T) {
 	for _, tc := range []struct {
 		pattern string
@@ -22,6 +23,7 @@ func TestRegexCostLimit(t *testing.T) {
 		{`^(.+)\b$`, 7},
 		{`ab|cd|ef`, 8},
 		{`a?b*`, 5},
+		{`.*ready.*`, 11},
 		{`(?:ab){2,4}`, 10},
 		{`(?:ab){2,}`, 5},
 		{`(?:ab){0,}`, 4},
@@ -65,6 +67,23 @@ func TestRegexCostSharedBudget(t *testing.T) {
 	c.MaxRegexCost = 4
 	if _, err := c.Compile(first, second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRegexError checks that diagnostics identify the key and omit caller-supplied pattern text.
+func TestRegexError(t *testing.T) {
+	const pattern = "[private\r\nvalue"
+	chain := Chain[[]byte]{Status: Success, Keys: []Key[[]byte]{
+		StringKey(benchmarkBytes, Exists, ""),
+		StringKey(benchmarkBytes, MatchesRegex, pattern),
+	}}
+	program, err := Compile(Chain[[]byte]{Status: Fail}, chain)
+	location, ok := errors.AsType[*CompileError](err)
+	if program != nil || !ok || !errors.Is(err, ErrInvalidPattern) || location.Chain != 1 || location.Key != 1 {
+		t.Fatalf("Compile = %v, %v", program, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, string(syntax.ErrMissingBracket)) || strings.ContainsAny(msg, "\r\n") || strings.Contains(msg, "private") {
+		t.Fatalf("unexpected diagnostic %q", msg)
 	}
 }
 
@@ -119,37 +138,44 @@ func TestRegexPlansMissingValues(t *testing.T) {
 	}
 }
 
+// TestRegexLiteralPlans checks which expressions can use literal comparisons.
 func TestRegexLiteralPlans(t *testing.T) {
 	for _, test := range []struct {
 		pattern    string
+		literal    string
 		ignoreCase bool
 		kind       textKind
 		fold       bool
-		literal    string
 	}{
-		{`ready`, false, textContains, false, "ready"},
-		{`^ready`, false, textPrefix, false, "ready"},
-		{`ready$`, false, textSuffix, false, "ready"},
-		{`^ready$`, false, textEqual, false, "ready"},
-		{`\Aready\z`, false, textEqual, false, "ready"},
-		{`^(ready)$`, false, textEqual, false, "ready"},
-		{`a{3}`, false, textContains, false, "aaa"},
-		{``, false, textContains, false, ""},
-		{`^$`, false, textEqual, false, ""},
-		{`(?i)ready`, false, textContains, true, "READY"},
-		{`ready`, true, textContains, true, "READY"},
-		{`\x{fffd}`, true, textContains, true, "�"},
-		{`\x{fffd}`, false, textRegex, false, ""},
-		{`(?m)^ready$`, false, textRegex, false, ""},
-		{`a(?i)b`, false, textRegex, false, ""},
-		{`ready|done`, false, textContainsAny, false, "ready|done"},
-		{`(ready|done)`, false, textContainsAny, false, "ready|done"},
-		{`(?i)ready|done`, false, textContainsAny, true, "READY|DONE"},
-		{`ready|x{2}`, false, textContainsAny, false, "ready|xx"},
-		{`ready|`, false, textContains, false, ""},
-		{`ready|(?i)done`, false, textRegex, false, ""},
-		{`^ready|done`, false, textRegex, false, ""},
-		{`^^ready`, false, textRegex, false, ""},
+		{`ready`, "ready", false, textContains, false},
+		{`^ready`, "ready", false, textPrefix, false},
+		{`ready$`, "ready", false, textSuffix, false},
+		{`^ready$`, "ready", false, textEqual, false},
+		{`.*ready.*`, "ready", false, textContains, false},
+		{`^ready(?: now)?`, "ready", false, textPrefix, false},
+		{`(go)*ready$`, "READY", true, textSuffix, true},
+		{`^.*ready`, "", false, textRegex, false},
+		{`ready.*$`, "", false, textRegex, false},
+		{`a.*b`, "", false, textRegex, false},
+		{`\Aready\z`, "ready", false, textEqual, false},
+		{`^(ready)$`, "ready", false, textEqual, false},
+		{`a{3}`, "aaa", false, textContains, false},
+		{``, "", false, textContains, false},
+		{`^$`, "", false, textEqual, false},
+		{`(?i)ready`, "READY", false, textContains, true},
+		{`ready`, "READY", true, textContains, true},
+		{`\x{fffd}`, "�", true, textContains, true},
+		{`\x{fffd}`, "", false, textRegex, false},
+		{`(?m)^ready$`, "", false, textRegex, false},
+		{`a(?i)b`, "", false, textRegex, false},
+		{`ready|done`, "ready|done", false, textContainsAny, false},
+		{`(ready|done)`, "ready|done", false, textContainsAny, false},
+		{`(?i)ready|done`, "READY|DONE", false, textContainsAny, true},
+		{`ready|x{2}`, "ready|xx", false, textContainsAny, false},
+		{`ready|`, "", false, textContains, false},
+		{`ready|(?i)done`, "", false, textRegex, false},
+		{`^ready|done`, "", false, textRegex, false},
+		{`^^ready`, "", false, textRegex, false},
 	} {
 		t.Run(test.pattern, func(t *testing.T) {
 			var c compiler
@@ -224,6 +250,7 @@ func TestRegexRequiredLiterals(t *testing.T) {
 	}
 }
 
+// TestRegexRepetitions compares repeated and optional expressions with [regexp.Regexp.MatchString].
 func TestRegexRepetitions(t *testing.T) {
 	for _, tc := range []struct {
 		pattern string
@@ -238,6 +265,11 @@ func TestRegexRepetitions(t *testing.T) {
 		{`^\x{fffd}{2}$`, "\xff�", textRegex},
 		{`^(?:green){0,1000}$`, "blue", textRegex},
 		{`(?:green){0,1000}`, "blue", textContains},
+		{`.*ready.*`, "\xff\nready\n", textContains},
+		{`(?i)(?:ab){0,3}key(x)?`, "\nKey", textContains},
+		{`^ready.*`, "ready\nnext", textPrefix},
+		{`.*ready$`, "before\nready", textSuffix},
+		{`^.*ready.*$`, "before\nready", textRegex},
 		{`[0-9]+|(?:a*b?)+`, "\xff", textContains},
 		{`(\b){2}`, " ", textRegex},
 		{`(?:ab[cd]){2}`, "abcabd", textRegex},
@@ -308,10 +340,12 @@ func TestRegexDifferential(t *testing.T) {
 	}
 }
 
+// FuzzRegexKeys checks pattern validation and matching against [regexp].
 func FuzzRegexKeys(f *testing.F) {
 	f.Add(`[0-9]+-ready`, "id 12-ready", false)
 	f.Add(`(?i)k\x{fffd}`, "K\xff", false)
 	f.Add(`^ready$`, "ready", true)
+	f.Add(`.*ready.*`, "\xff\nready\n", true)
 	f.Add(`\Qa.b`, "A.B", true)
 	f.Add(`^([[:digit:]]{0}K){2}$`, "kK", true)
 	f.Add(`\x{fffd}{1,3}x`, "\xffx", false)
@@ -339,6 +373,7 @@ func FuzzRegexKeys(f *testing.F) {
 		}
 		want := expression.MatchString(input)
 		assertKeyMatch(t, key, input, want)
+		assertKeyMatch(t, StringKey(benchmarkBytes, MatchesRegex, pattern, options...), []byte(input), want)
 		assertKeyMatch(t, negated, []byte(input), !want)
 	})
 }
@@ -349,6 +384,7 @@ func BenchmarkCompileRegex(b *testing.B) {
 		name, pattern string
 	}{
 		{"literal", "green"},
+		{"wildcards", `.*green.*`},
 		{"alternation", "red|green|blue"},
 		{"required", `[0-9]+-item`},
 		{"fixed", `^(?:green){1000}$`},
@@ -373,13 +409,13 @@ func BenchmarkCompileRegexBudget(b *testing.B) {
 	key := StringKey(benchmarkString, MatchesRegex, `^(?:green[0-9]){1000}$`)
 	chain := Chain[string]{Status: Success, Keys: []Key[string]{key}}
 	for _, tc := range []struct {
+		want error
 		name string
 		cost int
-		want error
 	}{
-		{"disabled", 0, nil},
-		{"allowed", 7002, nil},
-		{"rejected", 7001, ErrRegexTooComplex},
+		{name: "disabled", cost: 0, want: nil},
+		{name: "allowed", cost: 7002, want: nil},
+		{name: "rejected", cost: 7001, want: ErrRegexTooComplex},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			c := Compiler{MaxRegexCost: tc.cost}
@@ -391,6 +427,14 @@ func BenchmarkCompileRegexBudget(b *testing.B) {
 			}
 		})
 	}
+}
+
+// BenchmarkRegexWildcards measures a successful search with optional surrounding text.
+func BenchmarkRegexWildcards(b *testing.B) {
+	body := benchmarkHTML(4096) + "ready"
+	program := benchmarkCompile(b, Or, []Key[string]{StringKey(benchmarkString, MatchesRegex, `.*ready.*`)})
+	b.SetBytes(int64(len(body)))
+	benchmarkEvaluate(b, program, body, true)
 }
 
 // BenchmarkRegexPlans measures literal regex plans and required-literal filters on a non-matching body.

@@ -10,6 +10,7 @@ import (
 	"testing"
 )
 
+// TestCompileIndexed checks snapshots, route ordering, and reuse of result and trace storage.
 func TestCompileIndexed(t *testing.T) {
 	var calls int
 	selectID := func(id int) (int, bool) { calls++; return id, id >= 0 }
@@ -37,8 +38,8 @@ func TestCompileIndexed(t *testing.T) {
 		t.Fatalf("maxima = %d, %d", p.MaxMatches(), p.MaxTraceEntries())
 	}
 	want := Result{Chain: 3, Status: Success, Matched: true}
-	if got, err := p.Evaluate(0, None); got != want || err != nil || calls != 1 {
-		t.Fatalf("Evaluate = %+v, %v, selector calls %d", got, err, calls)
+	if got, evalErr := p.Evaluate(0, None); got != want || evalErr != nil || calls != 1 {
+		t.Fatalf("Evaluate = %+v, %v, selector calls %d", got, evalErr, calls)
 	}
 	dst := make([]Result, 1, 1+p.MaxMatches())
 	got, err := p.AppendMatches(dst, 0)
@@ -62,6 +63,7 @@ func TestCompileIndexed(t *testing.T) {
 	}
 }
 
+// TestIndexOptions verifies normalized routes and snapshots of the fallback values.
 func TestIndexOptions(t *testing.T) {
 	selector := func(v string) (string, bool) { return v, v != "absent" }
 	hit := All[string]()
@@ -82,9 +84,9 @@ func TestIndexOptions(t *testing.T) {
 		"other":  {Chain: 3, Status: Fail, Matched: true},
 		"EMPTY":  {Chain: -1, Status: None},
 	} {
-		got, err := p.Evaluate(input, None)
-		if got != want || err != nil {
-			t.Fatalf("%q = %+v, %v", input, got, err)
+		got, evalErr := p.Evaluate(input, None)
+		if got != want || evalErr != nil {
+			t.Fatalf("%q = %+v, %v", input, got, evalErr)
 		}
 	}
 	selected := p.Select("READY")
@@ -101,26 +103,27 @@ func TestIndexOptions(t *testing.T) {
 	}
 }
 
+// TestIndexValidation checks invalid limits, selectors, duplicate routes, and missing fallbacks.
 func TestIndexValidation(t *testing.T) {
 	chain := Chain[string]{Status: Success, Keys: []Key[string]{All[string]()}}
 	routes := []Route[string, string]{On("ab", chain, chain), On("AB", chain)}
 	for _, tc := range []struct {
-		options IndexOptions[string]
 		want    error
+		options IndexOptions[string]
 	}{
-		{IndexOptions[string]{Compiler: Compiler{MaxKeys: -1}}, ErrInvalidLimit},
-		{IndexOptions[string]{MaxRoutes: -1}, ErrInvalidLimit},
-		{IndexOptions[string]{MaxRoutes: 1}, ErrTooManyRoutes},
-		{IndexOptions[string]{Normalize: strings.ToLower, RejectDuplicates: true}, ErrDuplicateRoute},
-		{IndexOptions[string]{Missing: new("other")}, ErrUnknownRoute},
-		{IndexOptions[string]{Unknown: new("other")}, ErrUnknownRoute},
+		{options: IndexOptions[string]{Compiler: Compiler{MaxKeys: -1}}, want: ErrInvalidLimit},
+		{options: IndexOptions[string]{MaxRoutes: -1}, want: ErrInvalidLimit},
+		{options: IndexOptions[string]{MaxRoutes: 1}, want: ErrTooManyRoutes},
+		{options: IndexOptions[string]{Normalize: strings.ToLower, RejectDuplicates: true}, want: ErrDuplicateRoute},
+		{options: IndexOptions[string]{Missing: new("other")}, want: ErrUnknownRoute},
+		{options: IndexOptions[string]{Unknown: new("other")}, want: ErrUnknownRoute},
 	} {
 		p, err := tc.options.Compile(benchmarkString, routes...)
 		if p != nil || !errors.Is(err, tc.want) {
 			t.Fatalf("Compile = %v, %v, want %v", p, err, tc.want)
 		}
 	}
-	if p, err := CompileIndexed[string, string](nil, routes...); p != nil || !errors.Is(err, ErrInvalidKey) {
+	if p, err := CompileIndexed(nil, routes...); p != nil || !errors.Is(err, ErrInvalidKey) {
 		t.Fatal(err)
 	}
 	if _, err := (IndexOptions[string]{MaxRoutes: 2, RejectDuplicates: true}).Compile(benchmarkString, routes...); err != nil {
@@ -128,6 +131,7 @@ func TestIndexValidation(t *testing.T) {
 	}
 }
 
+// TestIndexedBudgets checks that all routes share compilation limits.
 func TestIndexedBudgets(t *testing.T) {
 	first := Chain[string]{Status: Success, Keys: []Key[string]{StringKey(benchmarkString, MatchesRegex, "go"), InKey(benchmarkString, "go")}}
 	second := Chain[string]{Status: Custom, Keys: []Key[string]{StringKey(benchmarkString, MatchesRegex, "go"), NotInKey(benchmarkString, "no")}}
@@ -137,14 +141,14 @@ func TestIndexedBudgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		compiler Compiler
 		want     error
+		compiler Compiler
 		key      int
 	}{
-		{Compiler{MaxChains: 2}, ErrTooManyChains, -1},
-		{Compiler{MaxKeys: 3}, ErrTooManyKeys, -1},
-		{Compiler{MaxTotalPatternBytes: 3}, ErrTooManyPatternBytes, 0},
-		{Compiler{MaxSetValues: 1}, ErrTooManySetValues, 1},
+		{compiler: Compiler{MaxChains: 2}, want: ErrTooManyChains, key: -1},
+		{compiler: Compiler{MaxKeys: 3}, want: ErrTooManyKeys, key: -1},
+		{compiler: Compiler{MaxTotalPatternBytes: 3}, want: ErrTooManyPatternBytes, key: 0},
+		{compiler: Compiler{MaxSetValues: 1}, want: ErrTooManySetValues, key: 1},
 	} {
 		p, err := tc.compiler.CompileIndexed(benchmarkString, routes...)
 		location, ok := errors.AsType[*CompileError](err)
@@ -174,7 +178,7 @@ func TestIndexedDynamicValues(t *testing.T) {
 		if result, err := p.Evaluate(input, None); err != nil || result.Matched {
 			t.Fatalf("Evaluate(%v) = %v, %v", input, result, err)
 		}
-		if bad, err := CompileIndexed(selector, On[any, any](input, chain)); bad != nil || !errors.Is(err, ErrInvalidRoute) {
+		if bad, err := CompileIndexed(selector, On(input, chain)); bad != nil || !errors.Is(err, ErrInvalidRoute) {
 			t.Fatalf("CompileIndexed(%v) = %v, %v", input, bad, err)
 		}
 	}

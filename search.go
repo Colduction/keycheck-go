@@ -6,13 +6,12 @@ import (
 )
 
 const (
-	lowBits  = 0x0101010101010101
-	highBits = 0x8080808080808080
+	lowBits   = 0x0101010101010101
+	highBits  = 0x8080808080808080
+	twoWayMin = 64
 )
 
 var byteRank = [256]uint8{
-	// Background byte-frequency ranks from the memchr crate's default_rank.rs
-	// (Andrew Gallant, Unlicense OR MIT). A lower rank predicts a rarer byte.
 	55, 52, 51, 50, 49, 48, 47, 46, 45, 103, 242, 66, 67, 229, 44, 43,
 	42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 56, 32, 31, 30, 29, 28,
 	255, 148, 164, 149, 136, 160, 155, 173, 221, 222, 134, 122, 232, 202, 215, 224,
@@ -60,8 +59,6 @@ func (l exactLiteral) index(s string) int {
 		}
 		return -1
 	}
-	// Vectorized IndexByte skips quickly to the predicted rarest byte.
-	// Frequent false candidates switch to a word-at-a-time scan whose cost does not depend on byte frequency.
 	last := len(s) - n
 	first, final := needle[0], needle[n-1]
 	var fails int
@@ -87,25 +84,28 @@ func (l exactLiteral) indexWords(s string, i int) int {
 	needle := l.needle
 	n := len(needle)
 	last := len(s) - n
-	first, final := needle[0], needle[n-1]
-	firsts, finals := lowBits*uint64(first), lowBits*uint64(final)
-	tails := s[n-1:]
+	head := wordHead(needle)
+	firsts, finals := lowBits*uint64(needle[head]), lowBits*uint64(needle[n-1])
+	heads, tails := s[head:], s[n-1:]
 	start := i
 	var fails int
-	for ; i+8 <= last+1; i += 8 {
-		z := (loadWord(s[i:i+8]) ^ firsts) | (loadWord(tails[i:i+8]) ^ finals)
-		m := (z - lowBits) &^ z & highBits
-		if m == 0 {
-			continue
+	for ; i <= last-7; i += 8 {
+		skip, flags := wordCandidates(heads[i:], tails[i:], firsts, finals, 0, 0)
+		i += skip
+		if flags == 0 {
+			break
 		}
-		for ; m != 0; m &= m - 1 {
-			j := i + bits.TrailingZeros64(m)>>3
+		for ; flags != 0; flags &= flags - 1 {
+			j := i + bits.TrailingZeros64(flags)>>3
 			if s[j:j+n] == needle {
 				return j
 			}
 			fails++
 		}
 		if overBudget(fails, n, i-start, 3) {
+			if n >= twoWayMin {
+				return indexTwoWay(s, needle, i+8)
+			}
 			if j := strings.Index(s[i+8:], needle); j >= 0 {
 				return i + 8 + j
 			}
@@ -113,11 +113,102 @@ func (l exactLiteral) indexWords(s string, i int) int {
 		}
 	}
 	for ; i <= last; i++ {
-		if s[i] == first && s[i+n-1] == final && s[i:i+n] == needle {
+		if s[i:i+n] == needle {
 			return i
 		}
 	}
 	return -1
+}
+
+func wordHead(needle string) int {
+	if len(needle) > 2 && needle[0] == needle[len(needle)-1] {
+		return 1
+	}
+	return 0
+}
+
+func wordCandidates(heads, tails string, firsts, finals, firstMask, finalMask uint64) (int, uint64) {
+	heads = heads[:len(tails)]
+	var i int
+	for ; i <= len(tails)-16; i += 16 {
+		a, b := heads[i:i+16], tails[i:i+16]
+		low := ((loadWord(a) | firstMask) ^ firsts) | ((loadWord(b) | finalMask) ^ finals)
+		high := ((loadWord(a[8:]) | firstMask) ^ firsts) | ((loadWord(b[8:]) | finalMask) ^ finals)
+		left, right := (low-lowBits)&^low, (high-lowBits)&^high
+		if (left|right)&highBits != 0 {
+			if left&highBits != 0 {
+				return i, left & highBits
+			}
+			return i + 8, right & highBits
+		}
+	}
+	if i <= len(tails)-8 {
+		z := ((loadWord(heads[i:]) | firstMask) ^ firsts) | ((loadWord(tails[i:]) | finalMask) ^ finals)
+		if flags := (z - lowBits) &^ z & highBits; flags != 0 {
+			return i, flags
+		}
+		i += 8
+	}
+	return i, 0
+}
+
+func indexTwoWay(s, needle string, start int) int {
+	n := len(needle)
+	if start > len(s)-n {
+		return -1
+	}
+	cut, period := maximalSuffix(needle, false)
+	if other, shift := maximalSuffix(needle, true); other > cut {
+		cut, period = other, shift
+	}
+	var known, overlap int
+	if needle[:cut] == needle[period:period+cut] {
+		overlap = n - period
+	} else {
+		period = max(cut, n-cut) + 1
+	}
+	for start <= len(s)-n {
+		i := max(cut, known)
+		for i < n && s[start+i] == needle[i] {
+			i++
+		}
+		if i < n {
+			start += i - cut + 1
+			known = 0
+			continue
+		}
+		if known >= cut || s[start+known:start+cut] == needle[known:cut] {
+			return start
+		}
+		start += period
+		known = overlap
+	}
+	return -1
+}
+
+func maximalSuffix(needle string, reverse bool) (int, int) {
+	var best, offset int
+	next, period := 1, 1
+	for next+offset < len(needle) {
+		a, b := needle[best+offset], needle[next+offset]
+		switch {
+		case a == b:
+			offset++
+			if offset == period {
+				next += period
+				offset = 0
+			}
+		case (a < b) != reverse:
+			best = next
+			next++
+			offset, period = 0, 1
+		default:
+			next += offset + 1
+			period = next - best
+			offset = 0
+		}
+	}
+	return best, period
 }
 
 func loadWord(s string) uint64 {
@@ -127,5 +218,5 @@ func loadWord(s string) uint64 {
 }
 
 func overBudget(fails, size, scanned, shift int) bool {
-	return fails*(1+size>>shift) > 4+scanned>>shift
+	return uint(fails)*(1+uint(size)>>shift) > 4+uint(scanned)>>shift
 }

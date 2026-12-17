@@ -127,7 +127,7 @@ These are workload limits. Actual heap use also depends on the parser, operand t
 
 | Constructor         | Selects                                         | Operators                                                                                       |
 | ------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `StringKey`         | Any type with underlying `string`               | `EqualTo`, `Contains`, `StartsWith`, `EndsWith`, `MatchesRegex`, `Exists`, and their negations  |
+| `StringKey`         | Any type with underlying `string` or `[]byte`   | `EqualTo`, `Contains`, `StartsWith`, `EndsWith`, `MatchesRegex`, `Exists`, and their negations  |
 | `BytesKey`          | Any type with underlying `[]byte`               | Same as `StringKey`, without copying the input                                                  |
 | `IntKey`            | Any signed or unsigned integer type             | `EqualTo`, `NotEqualTo`, `LessThan`, `LessThanOrEqualTo`, `GreaterThan`, `GreaterThanOrEqualTo` |
 | `FloatKey`          | Any type with underlying `float32` or `float64` | Same as `IntKey`                                                                                |
@@ -154,7 +154,8 @@ listKey := keycheck.ListKey(func(ids []ID) ([]ID, bool) { return ids, true }, ke
 `IntKey` includes `uintptr`; numeric comparisons preserve the selected type's precision and signedness.
 `DictionaryKey` uses the same type for map keys, map values, and the expected operand, such as `map[ID]ID`.
 Lists and dictionaries use native Go equality, including its NaN behavior and interface comparison or hashing panics for non-comparable dynamic values.
-If a selector is an untyped `nil`, provide explicit value/collection type arguments, such as `BytesKey[Input, []byte](nil, EqualTo, nil)`; an actual typed selector supplies those arguments automatically.
+If a selector is an untyped `nil`, specify its value type, as in `StringKey[Input, string](nil, EqualTo, "")` or `BytesKey[Input, []byte](nil, EqualTo, nil)`.
+When storing `StringKey` as a function value without a destination type, specify the input, selected value, and pattern types, as in `makeKey := keycheck.StringKey[httpcheck.Input, []byte, string]`.
 
 <details>
 <summary><strong>Matching rules</strong></summary>
@@ -210,6 +211,7 @@ keycheck.StringKey(title, keycheck.Contains, "welcome back", keycheck.IgnoreCase
 
 - `Compile` rejects empty statuses, invalid modes, zero-value keys, nil selectors or callbacks, unsupported operators, invalid options, invalid regex, out-of-range `AtLeast` or `Exactly` counts, and programs beyond `MaxDepth` or `MaxKeys`.
   For a chain or key error, `*CompileError` reports chain and key indices and works with `errors.Is` and `errors.As`.
+  Invalid regex diagnostics include the syntax error category and omit the supplied pattern.
 - Resource failures are classified by `ErrTooManyChains`, `ErrTooManyKeys`, `ErrNestingTooDeep`, `ErrPatternTooLarge`, `ErrTooManyPatternBytes`, `ErrRegexTooComplex`, and `ErrTooManySetValues`.
 - Built-in keys return no evaluation errors. Go comparison and map lookup panics still apply to interface values. A `CustomKey` error stops evaluation and arrives wrapped in `*EvalError`: `Evaluate` returns the fallback, and `AppendMatches` returns the matches found so far.
   Callback panics propagate.
@@ -310,7 +312,7 @@ program, err := keycheck.Compile(keycheck.Chain[httpcheck.Input]{
 		keycheck.IntKey(httpcheck.StatusCode, keycheck.EqualTo, http.StatusOK),
 		keycheck.StringKey(httpcheck.Address, keycheck.Contains, "/dashboard"),
 		keycheck.StringKey(httpcheck.Header("Content-Type"), keycheck.Contains, "application/json"),
-		keycheck.BytesKey(httpcheck.Body, keycheck.Contains, []byte(`"ready":true`)),
+		keycheck.StringKey(httpcheck.Body, keycheck.Contains, `"ready":true`),
 	},
 })
 if err != nil {
@@ -341,7 +343,8 @@ result, err := program.Evaluate(httpcheck.Input{
 
 `Input` borrows maps and bytes without copying. `http.Header` and forks with the same `map[string][]string` underlying type assign directly.
 Address keys compare the supplied text unchanged, without parsing or normalization. Your application chooses the original request URL or the URL reached after redirects.
-Byte keys match raw bytes and don't parse JSON, HTML, or cookies; parse once yourself and use typed selectors for structured checks.
+Use `StringKey` for a string pattern or `BytesKey` for a byte slice pattern. Both read `httpcheck.Body` directly without copying it. A nil body is absent. A non-nil empty slice is present and matches `EqualTo, ""`.
+Neither constructor parses JSON, HTML, or cookies. Parse once and use typed selectors for structured checks.
 
 ## Concurrency and ownership
 
@@ -364,13 +367,19 @@ Byte keys match raw bytes and don't parse JSON, HTML, or cookies; parse once you
 
 ### Search and measurement
 
-Literal searches start at a predicted rare byte and switch to a word scan when candidates are frequent.
-Case-insensitive searches choose up to three Unicode anchors in one pass and fall back to linear matching for dense candidates.
+Literal searches start at a predicted rare byte using the byte ranks from Andrew Gallant's [memchr](https://github.com/BurntSushi/memchr) (Unlicense or MIT).
+When candidates are frequent, the matcher checks two byte positions in parallel across adjacent words. Each candidate still requires a full comparison.
+For dense matches on patterns of 64 bytes or more, exact search uses [Crochemore and Perrin's Two-Way algorithm](https://doi.org/10.1145/116825.116845). It uses constant scratch space and linear time. Shorter patterns use Go's `strings.Index` as the final fallback.
+Case-insensitive searches can use up to three Unicode anchors and fall back to [Knuth–Morris–Pratt](https://doi.org/10.1137/0206024). Its failure table skips prefixes that would repeat the same failed comparison.
+
 Equality, prefix, and suffix checks skip the search tables. Literal regular expressions, fixed literal repetitions, and unconditional empty matches can skip the regex engine.
+Boolean regex checks can drop optional text at either outer edge. For example, `.*ready.*` only needs a substring search. Anchors still apply, and the compiler charges the full pattern against its limits.
 
 The following benchmarks separate construction and compilation from repeated parallel evaluation. The mixed workload uses 4,096 chains with an integer comparison, a folded prefix, and a folded regex alternation. Readers exercise first, middle, last, and missing matches.
 
 ```sh
+go test -run='^$' -bench='^Benchmark(Body|Evaluate)$' -benchmem -cpu=4 -count=10 ./httpcheck
+go test -run='^$' -bench='^Benchmark(LiteralSearch|LiteralSearchAdversarial|RegexWildcards)$' -benchmem -cpu=4 -count=10 .
 GOMEMLIMIT=32MiB go test -run='^$' -bench='^Benchmark(BuildProgram|EvaluateLargeProgram|CompileFolded|GroupCompile)$' -benchmem -cpu=2 -benchtime=100ms -count=8 .
 GOMEMLIMIT=32MiB go test -run='^$' -bench='^Benchmark(Indexed|IndexedServices|SetKeys|CompileRegexBudget)$' -benchmem -cpu=2 -benchtime=100ms -count=8 .
 ```

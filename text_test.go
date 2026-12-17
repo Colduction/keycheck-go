@@ -170,8 +170,11 @@ func TestTextIgnoreCaseAllocations(t *testing.T) {
 	}
 }
 
+// FuzzTextSearch checks folded comparisons and both search fallbacks against [strings.EqualFold].
 func FuzzTextSearch(f *testing.F) {
 	for _, seed := range [][2]string{
+		{"Xy" + strings.Repeat("x", 80), "xy"}, {"kKKſ", "kks"}, {"ſ=K", "s=k"},
+		{strings.Repeat("aaab", 50) + "AabAaabA", "AABAAABA"}, {"ababababa", "abaaba"},
 		{"ababababac", "ABABAC"}, {"\u212a\u017f\u03c2", "ks\u03a3"}, {"\xff\xfeK", "\ufffdk"},
 		{"\xe2\x82x\xa9", "\ufffd"}, {"", ""}, {"\u00e9", "\xa9"}, {"aaaaaaab", "AAAAC"},
 	} {
@@ -189,13 +192,24 @@ func assertFoldedSearch(t *testing.T, value, needle string) {
 	t.Helper()
 	matcher := compileFoldedLiteral(needle)
 	for _, test := range []struct {
-		op    Operator
 		match func(string) bool
+		op    Operator
 	}{
-		{EqualTo, matcher.equal}, {Contains, matcher.contains}, {StartsWith, matcher.hasPrefix}, {EndsWith, matcher.hasSuffix},
+		{matcher.equal, EqualTo}, {matcher.contains, Contains}, {matcher.hasPrefix, StartsWith}, {matcher.hasSuffix, EndsWith},
 	} {
-		if got, want := test.match(value), referenceFoldedSearch(value, needle, test.op); got != want {
+		want := referenceFoldedSearch(value, needle, test.op)
+		if got := test.match(value); got != want {
 			t.Fatalf("operator %d, value %q, needle %q: %v; want %v", test.op, value, needle, got, want)
+		}
+		if test.op != Contains || len(matcher.pattern) == 0 {
+			continue
+		}
+		if matcher.wide == 0 && matcher.lower != "" {
+			if got := matcher.containsASCIIKMP(value); got != want {
+				t.Fatalf("ASCII fallback for %q in %q = %v, want %v", needle, value, got, want)
+			}
+		} else if got := matcher.containsFrom(value, 0); got != want {
+			t.Fatalf("Unicode fallback for %q in %q = %v, want %v", needle, value, got, want)
 		}
 	}
 }

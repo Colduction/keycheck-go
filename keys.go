@@ -7,19 +7,23 @@ import (
 	"unsafe"
 )
 
-// StringKey compares the string selected by left with right.
-// It accepts string types, including defined types.
+// StringKey compares a selected string or byte slice with a string pattern.
+// Both operands may have defined types.
+// Evaluation borrows selected bytes without copying them.
+// Keep those bytes unchanged until evaluation returns.
 // It supports [EqualTo], [NotEqualTo], [Contains], [DoesNotContain], [Exists],
 // [DoesNotExist], [MatchesRegex], [DoesNotMatchRegex], [StartsWith],
 // [DoesNotStartWith], [EndsWith], and [DoesNotEndWith].
 // Comparisons are case-sensitive unless [IgnoreCase] is supplied.
-// Regular expressions use Go's regular-expression syntax; [IgnoreCase] parses the pattern as if it began with (?i).
+// Regular expressions use Go's regular-expression syntax.
+// [IgnoreCase] parses the pattern as if it began with (?i).
 // Case-insensitive literal searches use Unicode simple folding with linear-time matching.
-// A missing value matches only [DoesNotExist]; an empty present string exists.
-// [Exists] and [DoesNotExist] ignore right and valid text options without retaining right.
+// A missing value matches only [DoesNotExist].
+// A nil slice reported as present compares like an empty string.
+// [Exists] and [DoesNotExist] ignore the pattern and valid text options without retaining the pattern.
 // Options are copied into the key's configuration before returning.
 // [Compile] reports a nil selector, unsupported operator, invalid option, or invalid pattern.
-func StringKey[T any, V ~string](left Selector[T, V], op Operator, right V, options ...TextOption) Key[T] {
+func StringKey[T any, V ~string | ~[]byte, R ~string](left Selector[T, V], op Operator, right R, options ...TextOption) Key[T] {
 	return textKey(left, op, right, options)
 }
 
@@ -45,7 +49,7 @@ func presenceKey[T, V any](left Selector[T, V], want bool) Key[T] {
 	})
 }
 
-func textKey[T any, V ~string | ~[]byte](left Selector[T, V], op Operator, right V, options []TextOption) Key[T] {
+func textKey[T any, V, R ~string | ~[]byte](left Selector[T, V], op Operator, right R, options []TextOption) Key[T] {
 	if left == nil {
 		return invalidKey[T](ErrInvalidKey)
 	}

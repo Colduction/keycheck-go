@@ -20,13 +20,13 @@ func BenchmarkEvaluateGroups(b *testing.B) {
 		thresholdInput[i] = i%2 == 1
 	}
 	for _, tc := range []struct {
-		name  string
 		key   Key[[16]bool]
+		name  string
 		input [16]bool
 	}{
-		{"nested/all_any_last", All(Any(keys[:4]...), Any(keys[4:8]...), Any(keys[8:12]...), Any(keys[12:]...)), nestedInput},
-		{"threshold/at_least_8_last", AtLeast(8, keys...), thresholdInput},
-		{"threshold/exactly_8", Exactly(8, keys...), thresholdInput},
+		{name: "nested/all_any_last", key: All(Any(keys[:4]...), Any(keys[4:8]...), Any(keys[8:12]...), Any(keys[12:]...)), input: nestedInput},
+		{name: "threshold/at_least_8_last", key: AtLeast(8, keys...), input: thresholdInput},
+		{name: "threshold/exactly_8", key: Exactly(8, keys...), input: thresholdInput},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			program := benchmarkCompile(b, Or, []Key[[16]bool]{tc.key})

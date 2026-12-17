@@ -1,6 +1,7 @@
 package httpcheck
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"slices"
@@ -68,37 +69,37 @@ func TestAddressRules(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		address string
-		op      keycheck.Operator
 		right   string
+		op      keycheck.Operator
 		want    bool
 	}{
-		{"equal", address, keycheck.EqualTo, address, true},
-		{"equal mismatch", address, keycheck.EqualTo, "https://example.com/failed", false},
-		{"case sensitive", address, keycheck.EqualTo, "HTTPS://example.com/ready?state=ok#result", false},
-		{"contains", address, keycheck.Contains, "?state=ok", true},
-		{"contains mismatch", address, keycheck.Contains, "state=failed", false},
-		{"prefix", address, keycheck.StartsWith, "https://example.com/", true},
-		{"prefix mismatch", address, keycheck.StartsWith, "http://", false},
-		{"suffix", address, keycheck.EndsWith, "#result", true},
-		{"suffix mismatch", address, keycheck.EndsWith, "#failed", false},
-		{"regex", address, keycheck.MatchesRegex, `^https://example\.com/ready\?state=ok#result$`, true},
-		{"regex mismatch", address, keycheck.MatchesRegex, `/failed$`, false},
-		{"exists", address, keycheck.Exists, "ignored", true},
-		{"does not exist", address, keycheck.DoesNotExist, "ignored", false},
-		{"absent exists", "", keycheck.Exists, "ignored", false},
-		{"absent does not exist", "", keycheck.DoesNotExist, "ignored", true},
-		{"malformed exists", "://%zz", keycheck.Exists, "ignored", true},
-		{"absent equal", "", keycheck.EqualTo, "", false},
-		{"not equal", address, keycheck.NotEqualTo, "other", true},
-		{"absent not equal", "", keycheck.NotEqualTo, "other", false},
-		{"does not contain", address, keycheck.DoesNotContain, "failed", true},
-		{"absent does not contain", "", keycheck.DoesNotContain, "failed", false},
-		{"does not start with", address, keycheck.DoesNotStartWith, "http://", true},
-		{"absent does not start with", "", keycheck.DoesNotStartWith, "http://", false},
-		{"does not end with", address, keycheck.DoesNotEndWith, "#failed", true},
-		{"absent does not end with", "", keycheck.DoesNotEndWith, "#failed", false},
-		{"does not match regex", address, keycheck.DoesNotMatchRegex, `/failed$`, true},
-		{"absent does not match regex", "", keycheck.DoesNotMatchRegex, `/failed$`, false},
+		{"equal", address, address, keycheck.EqualTo, true},
+		{"equal mismatch", address, "https://example.com/failed", keycheck.EqualTo, false},
+		{"case sensitive", address, "HTTPS://example.com/ready?state=ok#result", keycheck.EqualTo, false},
+		{"contains", address, "?state=ok", keycheck.Contains, true},
+		{"contains mismatch", address, "state=failed", keycheck.Contains, false},
+		{"prefix", address, "https://example.com/", keycheck.StartsWith, true},
+		{"prefix mismatch", address, "http://", keycheck.StartsWith, false},
+		{"suffix", address, "#result", keycheck.EndsWith, true},
+		{"suffix mismatch", address, "#failed", keycheck.EndsWith, false},
+		{"regex", address, `^https://example\.com/ready\?state=ok#result$`, keycheck.MatchesRegex, true},
+		{"regex mismatch", address, `/failed$`, keycheck.MatchesRegex, false},
+		{"exists", address, "ignored", keycheck.Exists, true},
+		{"does not exist", address, "ignored", keycheck.DoesNotExist, false},
+		{"absent exists", "", "ignored", keycheck.Exists, false},
+		{"absent does not exist", "", "ignored", keycheck.DoesNotExist, true},
+		{"malformed exists", "://%zz", "ignored", keycheck.Exists, true},
+		{"absent equal", "", "", keycheck.EqualTo, false},
+		{"not equal", address, "other", keycheck.NotEqualTo, true},
+		{"absent not equal", "", "other", keycheck.NotEqualTo, false},
+		{"does not contain", address, "failed", keycheck.DoesNotContain, true},
+		{"absent does not contain", "", "failed", keycheck.DoesNotContain, false},
+		{"does not start with", address, "http://", keycheck.DoesNotStartWith, true},
+		{"absent does not start with", "", "http://", keycheck.DoesNotStartWith, false},
+		{"does not end with", address, "#failed", keycheck.DoesNotEndWith, true},
+		{"absent does not end with", "", "#failed", keycheck.DoesNotEndWith, false},
+		{"does not match regex", address, `/failed$`, keycheck.DoesNotMatchRegex, true},
+		{"absent does not match regex", "", `/failed$`, keycheck.DoesNotMatchRegex, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			program, err := keycheck.Compile(keycheck.Chain[Input]{
@@ -119,6 +120,14 @@ func TestAddressRules(t *testing.T) {
 
 // TestBody checks borrowed bytes and length with independent presence semantics.
 func TestBody(t *testing.T) {
+	empty := keycheck.MustCompile(keycheck.Chain[Input]{
+		Status: keycheck.Success,
+		Keys:   []keycheck.Key[Input]{keycheck.StringKey(Body, keycheck.EqualTo, "")},
+	})
+	missing := keycheck.MustCompile(keycheck.Chain[Input]{
+		Status: keycheck.Success,
+		Keys:   []keycheck.Key[Input]{keycheck.StringKey(Body, keycheck.DoesNotExist, "")},
+	})
 	for _, test := range []struct {
 		name    string
 		body    []byte
@@ -141,7 +150,39 @@ func TestBody(t *testing.T) {
 			if length != int64(len(test.body)) || present != test.present {
 				t.Fatalf("BodyLength = %d, %v; want %d, %v", length, present, len(test.body), test.present)
 			}
+			if result, err := empty.Evaluate(input, keycheck.None); err != nil || result.Matched != (test.present && length == 0) {
+				t.Fatalf("empty body = %+v, %v", result, err)
+			}
+			if result, err := missing.Evaluate(input, keycheck.None); err != nil || result.Matched == test.present {
+				t.Fatalf("missing body = %+v, %v", result, err)
+			}
 		})
+	}
+}
+
+// TestBodyStringKey checks allocation-free evaluation and reuse of the caller's body buffer.
+func TestBodyStringKey(t *testing.T) {
+	const suffix = "Key\x00\xff"
+	input := Input{Body: make([]byte, 64<<10)}
+	copy(input.Body[len(input.Body)-len(suffix):], suffix)
+	program := keycheck.MustCompile(keycheck.Chain[Input]{
+		Status: keycheck.Success,
+		Mode:   keycheck.And,
+		Keys: []keycheck.Key[Input]{
+			keycheck.StringKey(Body, keycheck.Contains, "key", keycheck.IgnoreCase),
+			keycheck.StringKey(Body, keycheck.EndsWith, "\x00\xff"),
+		},
+	})
+	if got := testing.AllocsPerRun(100, func() {
+		if result, err := program.Evaluate(input, keycheck.None); err != nil || !result.Matched {
+			t.Fatalf("Evaluate = %+v, %v", result, err)
+		}
+	}); got != 0 {
+		t.Fatalf("Evaluate allocated %g times, want 0", got)
+	}
+	input.Body[len(input.Body)-1] = 'x'
+	if result, err := program.Evaluate(input, keycheck.None); err != nil || result.Matched {
+		t.Fatalf("Evaluate after body change = %+v, %v", result, err)
 	}
 }
 
@@ -159,12 +200,12 @@ func TestStatusCode(t *testing.T) {
 // TestHeaderAndTrailer checks canonical lookup and first-value versus map-entry presence.
 func TestHeaderAndTrailer(t *testing.T) {
 	for _, source := range []struct {
-		name  string
 		first keycheck.Selector[Input, string]
 		all   keycheck.Selector[Input, []string]
+		name  string
 	}{
-		{"header", Header("x-example"), HeaderValues("X-EXAMPLE")},
-		{"trailer", Trailer("x-example"), TrailerValues("X-EXAMPLE")},
+		{name: "header", first: Header("x-example"), all: HeaderValues("X-EXAMPLE")},
+		{name: "trailer", first: Trailer("x-example"), all: TrailerValues("X-EXAMPLE")},
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			for _, test := range []struct {
@@ -247,6 +288,7 @@ func TestEvaluateLeavesResponseBodyUntouched(t *testing.T) {
 			keycheck.StringKey(Trailer("x-checksum"), keycheck.EqualTo, "verified"),
 			keycheck.ListKey(TrailerValues("x-checksum"), keycheck.Contains, "verified"),
 			keycheck.BytesKey(Body, keycheck.Contains, []byte(`"ready":true`)),
+			keycheck.StringKey(Body, keycheck.MatchesRegex, `"ready":true`),
 			keycheck.IntKey(BodyLength, keycheck.EqualTo, int64(len(body))),
 		},
 	})
@@ -303,7 +345,7 @@ func Example() {
 			keycheck.StringKey(Address, keycheck.EqualTo, "https://example.com/ready"),
 			keycheck.IntKey(StatusCode, keycheck.EqualTo, http.StatusOK),
 			keycheck.StringKey(Header("Content-Type"), keycheck.Contains, "application/json"),
-			keycheck.BytesKey(Body, keycheck.Contains, []byte(`"ready":true`)),
+			keycheck.StringKey(Body, keycheck.Contains, `"ready":true`),
 		},
 	})
 	if err != nil {
@@ -327,6 +369,43 @@ func Example() {
 	fmt.Println(result.Status, result.Matched)
 }
 
+// BenchmarkBody compares string and byte patterns on alternating misses and late matches.
+func BenchmarkBody(b *testing.B) {
+	const (
+		row     = `{"id":123,"name":"sample","ok":true,"tags":["x","b"]},`
+		pattern = `"status":"success"`
+	)
+	for _, size := range []int{4096, 65536} {
+		miss := bytes.Repeat([]byte(row), size/len(row)+1)[:size]
+		hit := bytes.Clone(miss)
+		copy(hit[size-len(pattern):], pattern)
+		inputs := [...]Input{{Body: miss}, {Body: hit}}
+		for _, name := range []string{"StringKey", "BytesKey"} {
+			b.Run(fmt.Sprintf("bytes=%d/%s", size, name), func(b *testing.B) {
+				var key keycheck.Key[Input]
+				if name == "StringKey" {
+					key = keycheck.StringKey(Body, keycheck.Contains, pattern)
+				} else {
+					key = keycheck.BytesKey(Body, keycheck.Contains, []byte(pattern))
+				}
+				program := keycheck.MustCompile(keycheck.Chain[Input]{
+					Status: keycheck.Success,
+					Keys:   []keycheck.Key[Input]{key},
+				})
+				b.ReportAllocs()
+				b.SetBytes(int64(size))
+				var i int
+				for b.Loop() {
+					if got, err := program.Evaluate(inputs[i], keycheck.None); err != nil || got.Matched != (i == 1) {
+						b.Fatalf("Evaluate = %+v, %v", got, err)
+					}
+					i ^= 1
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkEvaluate measures selectors with shared immutable HTTP metadata and body bytes.
 func BenchmarkEvaluate(b *testing.B) {
 	chain := keycheck.Chain[Input]{
@@ -335,10 +414,15 @@ func BenchmarkEvaluate(b *testing.B) {
 		Keys: []keycheck.Key[Input]{
 			keycheck.IntKey(StatusCode, keycheck.EqualTo, http.StatusOK),
 			keycheck.StringKey(Header("Content-Type"), keycheck.Contains, "application/json"),
-			keycheck.BytesKey(Body, keycheck.Contains, []byte(`"ready":true`)),
+			keycheck.StringKey(Body, keycheck.Contains, `"ready":true`),
 		},
 	}
 	program, err := keycheck.Compile(chain)
+	if err != nil {
+		b.Fatal(err)
+	}
+	chain.Keys[2] = keycheck.BytesKey(Body, keycheck.Contains, []byte(`"ready":true`))
+	withBytes, err := keycheck.Compile(chain)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -362,6 +446,8 @@ func BenchmarkEvaluate(b *testing.B) {
 	}{
 		{"Serial", program, input, false},
 		{"Parallel", program, input, true},
+		{"BytesSerial", withBytes, input, false},
+		{"BytesParallel", withBytes, input, true},
 		{"WithAddressSerial", withAddress, addressInput, false},
 		{"WithAddressParallel", withAddress, addressInput, true},
 	} {

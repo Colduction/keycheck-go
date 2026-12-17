@@ -67,13 +67,19 @@ func compileFoldedLiteral(pattern string) foldedLiteral {
 func (m *foldedLiteral) prepareSearch() {
 	m.failure = make([]int, len(m.pattern))
 	for i, matched := 1, 0; i < len(m.pattern); i++ {
-		for matched > 0 && m.pattern[i] != m.pattern[matched] {
-			matched = m.failure[matched-1]
-		}
 		if m.pattern[i] == m.pattern[matched] {
+			m.failure[i] = m.failure[matched]
 			matched++
+			continue
 		}
 		m.failure[i] = matched
+		for matched > 0 {
+			matched = m.failure[matched]
+			if m.pattern[i] == m.pattern[matched] {
+				matched++
+				break
+			}
+		}
 	}
 	if len(m.folds) > 0 {
 		m.anchors = m.foldAnchors()
@@ -311,49 +317,46 @@ func (m *foldedLiteral) containsASCII(value string) (found, exhaustive bool) {
 	if forms[0] == forms[1] {
 		count = 1
 	}
-	next := [2]int{-1, -1}
-	position := anchor
+	window := value[anchor : last+anchor+1]
 	var fails int
-	for {
-		candidate := last + anchor + 1
-		for i, form := range forms[:count] {
-			if next[i] < position {
-				next[i] = last + anchor + 1
-				if offset := strings.IndexByte(value[position:last+anchor+1], form); offset >= 0 {
-					next[i] = position + offset
-				}
+	for i, form := range forms[:count] {
+		for start := 0; start <= last; {
+			offset := strings.IndexByte(window[start:], form)
+			if offset < 0 {
+				break
 			}
-			candidate = min(candidate, next[i])
-		}
-		if candidate > last+anchor {
-			return false, false
-		}
-		start := candidate - anchor
-		if equalFoldASCII(value[start:start+n], m.lower, m.mask) {
-			return true, false
-		}
-		position = candidate + 1
-		fails++
-		if overBudget(fails, n, position, 5) {
-			return m.containsASCIIWords(value, start+1)
+			start += offset
+			if equalFoldASCII(value[start:start+n], m.lower, m.mask) {
+				return true, true
+			}
+			start++
+			fails++
+			if overBudget(fails, n, start, 5) {
+				if i+1 < count {
+					start = 0
+				}
+				return m.containsASCIIWords(value, start)
+			}
 		}
 	}
+	return false, fails == 0 && forms[0] != 'k' && forms[0] != 's'
 }
 
 func (m *foldedLiteral) containsASCIIWords(value string, start int) (found, exhaustive bool) {
 	lower, mask := m.lower, m.mask
 	n := len(lower)
 	last := len(value) - n
-	firsts, firstFolds := lowBits*uint64(lower[0]), lowBits*uint64(mask[0])
+	head := wordHead(lower)
+	firsts, firstFolds := lowBits*uint64(lower[head]), lowBits*uint64(mask[head])
 	finals, finalFolds := lowBits*uint64(lower[n-1]), lowBits*uint64(mask[n-1])
-	tails := value[n-1:]
+	heads, tails := value[head:], value[n-1:]
 	begin := start
 	var fails int
-	for ; start+8 <= last+1; start += 8 {
-		z := ((loadWord(value[start:start+8]) | firstFolds) ^ firsts) | ((loadWord(tails[start:start+8]) | finalFolds) ^ finals)
-		flags := (z - lowBits) &^ z & highBits
+	for ; start <= last-7; start += 8 {
+		skip, flags := wordCandidates(heads[start:], tails[start:], firsts, finals, firstFolds, finalFolds)
+		start += skip
 		if flags == 0 {
-			continue
+			break
 		}
 		for ; flags != 0; flags &= flags - 1 {
 			candidate := start + bits.TrailingZeros64(flags)>>3
@@ -378,17 +381,20 @@ func (m *foldedLiteral) containsASCIIWords(value string, start int) (found, exha
 }
 
 func (m *foldedLiteral) containsASCIIKMP(value string) bool {
+	lower, mask := m.lower, m.mask
 	var matched int
+scan:
 	for i := 0; i < len(value); i++ {
 		c := value[i]
-		for matched > 0 && c|m.mask[matched] != m.lower[matched] {
-			matched = m.failure[matched-1]
-		}
-		if c|m.mask[matched] == m.lower[matched] {
-			matched++
-			if matched == len(m.lower) {
-				return true
+		for c|mask[matched] != lower[matched] {
+			if matched == 0 {
+				continue scan
 			}
+			matched = m.failure[matched]
+		}
+		matched++
+		if matched == len(lower) {
+			return true
 		}
 	}
 	return false
@@ -396,10 +402,10 @@ func (m *foldedLiteral) containsASCIIKMP(value string) bool {
 
 func (m *foldedLiteral) containsAnchor(value string, anchor foldAnchor, start int, final bool) (found bool, restart int, complete bool) {
 	n := len(m.pattern)
-	first, last := start+anchor.index, len(value)-(n-anchor.index)
-	if last < first {
+	if n > len(value)-start {
 		return false, 0, true
 	}
+	first, last := start+anchor.index, len(value)-(n-anchor.index)
 	var next [4]int
 	for i := range anchor.forms {
 		next[i] = -1
@@ -415,7 +421,8 @@ func (m *foldedLiteral) containsAnchor(value string, anchor foldAnchor, start in
 		for i, form := range anchor.forms {
 			if next[i] < position {
 				next[i] = last + 1
-				if offset := form.index(value[position:min(last+len(form.needle), len(value))]); offset >= 0 {
+				end := last + min(len(form.needle), len(value)-last)
+				if offset := form.index(value[position:end]); offset >= 0 {
 					next[i] = position + offset
 				}
 			}
@@ -473,20 +480,22 @@ func (m *foldedLiteral) backward(value string, position, runes int) int {
 
 func (m *foldedLiteral) containsFrom(value string, position int) bool {
 	var matched int
+scan:
 	for position < len(value) {
 		r, size := rune(value[position]), 1
 		if r >= utf8.RuneSelf {
 			r, size = utf8.DecodeRuneInString(value[position:])
 		}
 		position += size
-		for matched > 0 && !m.foldEqual(matched, r) {
-			matched = m.failure[matched-1]
-		}
-		if m.foldEqual(matched, r) {
-			matched++
-			if matched == len(m.pattern) {
-				return true
+		for !m.foldEqual(matched, r) {
+			if matched == 0 {
+				continue scan
 			}
+			matched = m.failure[matched]
+		}
+		matched++
+		if matched == len(m.pattern) {
+			return true
 		}
 	}
 	return false
@@ -502,7 +511,7 @@ func equalFoldASCII(value, lower, mask string) bool {
 		}
 		return true
 	}
-	for i := 0; i+8 <= n; i += 8 {
+	for i := 0; i < n-8; i += 8 {
 		if loadWord(value[i:i+8])|loadWord(mask[i:i+8]) != loadWord(lower[i:i+8]) {
 			return false
 		}

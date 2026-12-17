@@ -42,6 +42,7 @@ func Address(input Input) (string, bool) {
 }
 
 // Body returns the supplied body and reports whether it is present.
+// Pass it to [keycheck.StringKey] for string patterns or [keycheck.BytesKey] for byte slice patterns.
 // The returned slice aliases [Input.Body] and is not retained by the selector.
 func Body(input Input) ([]byte, bool) {
 	return input.Body, input.Body != nil

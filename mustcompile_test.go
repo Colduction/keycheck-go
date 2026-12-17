@@ -66,22 +66,22 @@ func TestMustCompilePanics(t *testing.T) {
 		tooDeep = Not(tooDeep)
 	}
 	for _, test := range []struct {
+		want   error
 		name   string
 		chains []Chain[bool]
-		want   error
 		chain  int
 		key    int
 	}{
-		{"invalidStatus", []Chain[bool]{{Status: Success}, {}}, ErrInvalidStatus, 1, -1},
-		{"invalidOperator", []Chain[bool]{
+		{name: "invalidStatus", chains: []Chain[bool]{{Status: Success}, {}}, want: ErrInvalidStatus, chain: 1, key: -1},
+		{name: "invalidOperator", chains: []Chain[bool]{
 			{Status: Success},
 			{Status: Fail, Keys: []Key[bool]{
 				BoolKey(func(value bool) (bool, bool) { return value, true }, Is, true),
 				IntKey(func(bool) (uint8, bool) { return 0, true }, Contains, 0),
 			}},
-		}, ErrInvalidOperator, 1, 1},
-		{"nilCustom", []Chain[bool]{{Status: Success, Keys: []Key[bool]{CustomKey[bool](nil)}}}, ErrInvalidKey, 0, 0},
-		{"depthLimit", []Chain[bool]{{Status: Success, Keys: []Key[bool]{tooDeep}}}, ErrNestingTooDeep, 0, 0},
+		}, want: ErrInvalidOperator, chain: 1, key: 1},
+		{name: "nilCustom", chains: []Chain[bool]{{Status: Success, Keys: []Key[bool]{CustomKey[bool](nil)}}}, want: ErrInvalidKey, chain: 0, key: 0},
+		{name: "depthLimit", chains: []Chain[bool]{{Status: Success, Keys: []Key[bool]{tooDeep}}}, want: ErrNestingTooDeep, chain: 0, key: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			defer func() {

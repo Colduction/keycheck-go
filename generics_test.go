@@ -131,31 +131,33 @@ func TestTextKeysGenericTypes(t *testing.T) {
 	dataSelector := func(value data) (data, bool) { return value, true }
 	for _, test := range []struct {
 		name   string
-		op     Operator
 		right  string
-		want   bool
 		option []TextOption
+		op     Operator
+		want   bool
 	}{
-		{"equal", EqualTo, "Ready", true, nil},
-		{"notEqual", NotEqualTo, "Ready", false, nil},
-		{"contains", Contains, "ead", true, nil},
-		{"notContains", DoesNotContain, "ead", false, nil},
-		{"prefix", StartsWith, "Re", true, nil},
-		{"notPrefix", DoesNotStartWith, "Re", false, nil},
-		{"suffix", EndsWith, "dy", true, nil},
-		{"notSuffix", DoesNotEndWith, "dy", false, nil},
-		{"regex", MatchesRegex, "^R[a-z]+$", true, nil},
-		{"notRegex", DoesNotMatchRegex, "^R[a-z]+$", false, nil},
-		{"exists", Exists, "", true, nil},
-		{"missing", DoesNotExist, "", false, nil},
-		{"fold", EqualTo, "ready", true, []TextOption{IgnoreCase}},
+		{name: "equal", op: EqualTo, right: "Ready", want: true, option: nil},
+		{name: "notEqual", op: NotEqualTo, right: "Ready", want: false, option: nil},
+		{name: "contains", op: Contains, right: "ead", want: true, option: nil},
+		{name: "notContains", op: DoesNotContain, right: "ead", want: false, option: nil},
+		{name: "prefix", op: StartsWith, right: "Re", want: true, option: nil},
+		{name: "notPrefix", op: DoesNotStartWith, right: "Re", want: false, option: nil},
+		{name: "suffix", op: EndsWith, right: "dy", want: true, option: nil},
+		{name: "notSuffix", op: DoesNotEndWith, right: "dy", want: false, option: nil},
+		{name: "regex", op: MatchesRegex, right: "^R[a-z]+$", want: true, option: nil},
+		{name: "notRegex", op: DoesNotMatchRegex, right: "^R[a-z]+$", want: false, option: nil},
+		{name: "exists", op: Exists, right: "", want: true, option: nil},
+		{name: "missing", op: DoesNotExist, right: "", want: false, option: nil},
+		{name: "fold", op: EqualTo, right: "ready", want: true, option: []TextOption{IgnoreCase}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertKeyMatch(t, StringKey(textSelector, test.op, text(test.right), test.option...), text("Ready"), test.want)
+			assertKeyMatch(t, StringKey(dataSelector, test.op, text(test.right), test.option...), data("Ready"), test.want)
 			assertKeyMatch(t, BytesKey(dataSelector, test.op, data(test.right), test.option...), data("Ready"), test.want)
 		})
 	}
 	assertKeyMatch(t, StringKey(textSelector, EqualTo, text("key"), IgnoreCase), text("Key"), true)
+	assertKeyMatch(t, StringKey(dataSelector, Contains, text("key"), IgnoreCase), data("aKeyb"), true)
 	assertKeyMatch(t, BytesKey(dataSelector, Contains, data("key"), IgnoreCase), data("aKeyb"), true)
 	target := data("ready")
 	key := BytesKey(dataSelector, EqualTo, target)
@@ -167,6 +169,7 @@ func TestTextKeysGenericTypes(t *testing.T) {
 		assertKeyMatch(t, BytesKey(func(bool) (data, bool) { return nil, false }, op, data(nil)), false, op == DoesNotExist)
 	}
 	assertKeyMatch(t, BytesKey(dataSelector, EqualTo, data(nil)), data(nil), true)
+	assertKeyMatch(t, StringKey(dataSelector, EqualTo, ""), data(nil), true)
 	assertKeyMatch(t, BytesKey(dataSelector, Exists, data(nil)), data(nil), true)
 }
 
@@ -225,16 +228,16 @@ func TestListKeyGenericTypes(t *testing.T) {
 	type element int
 	type list []element
 	type record struct {
-		value int
 		label string
+		value int
 	}
 	selector := func(value list) (list, bool) { return value, true }
 	assertKeyMatch(t, ListKey(selector, Contains, element(7)), list{1, 7, 9}, true)
 	assertKeyMatch(t, ListKey(selector, DoesNotContain, element(7)), list{1, 9}, true)
 	assertKeyMatch(t, ListKey(selector, Contains, element(7)), list(nil), false)
 	assertKeyMatch(t, ListKey(selector, DoesNotContain, element(7)), list(nil), true)
-	assertKeyMatch(t, ListKey(func(value []record) ([]record, bool) { return value, true }, Contains, record{7, "ready"}), []record{{7, "ready"}}, true)
-	assertKeyMatch(t, ListKey(func(value []record) ([]record, bool) { return value, true }, Contains, record{7, "ready"}), []record{{7, "other"}}, false)
+	assertKeyMatch(t, ListKey(func(value []record) ([]record, bool) { return value, true }, Contains, record{value: 7, label: "ready"}), []record{{value: 7, label: "ready"}}, true)
+	assertKeyMatch(t, ListKey(func(value []record) ([]record, bool) { return value, true }, Contains, record{value: 7, label: "ready"}), []record{{value: 7, label: "other"}}, false)
 	first, second := new(int), new(int)
 	assertKeyMatch(t, ListKey(func(value []*int) ([]*int, bool) { return value, true }, Contains, first), []*int{first}, true)
 	assertKeyMatch(t, ListKey(func(value []*int) ([]*int, bool) { return value, true }, Contains, first), []*int{second}, false)
@@ -253,31 +256,31 @@ func TestDictionaryKeyGenericTypes(t *testing.T) {
 	type element uint64
 	type dictionary map[element]element
 	type record struct {
-		value int
 		label string
+		value int
 	}
 	selector := func(value dictionary) (dictionary, bool) { return value, true }
 	input := dictionary{1: 7, 9: element(1<<64 - 1)}
 	for _, test := range []struct {
-		op    Operator
 		right element
+		op    Operator
 		want  bool
 	}{
-		{HasKey, 1, true},
-		{HasKey, 7, false},
-		{DoesNotHaveKey, 7, true},
-		{DoesNotHaveKey, 1, false},
-		{HasValue, 7, true},
-		{HasValue, element(1<<64 - 1), true},
-		{HasValue, 1, false},
-		{DoesNotHaveValue, 1, true},
-		{DoesNotHaveValue, 7, false},
-		{Exists, 0, true},
-		{DoesNotExist, 0, false},
+		{1, HasKey, true},
+		{7, HasKey, false},
+		{7, DoesNotHaveKey, true},
+		{1, DoesNotHaveKey, false},
+		{7, HasValue, true},
+		{element(1<<64 - 1), HasValue, true},
+		{1, HasValue, false},
+		{1, DoesNotHaveValue, true},
+		{7, DoesNotHaveValue, false},
+		{0, Exists, true},
+		{0, DoesNotExist, false},
 	} {
 		assertKeyMatch(t, DictionaryKey(selector, test.op, test.right), input, test.want)
 	}
-	key, value := record{1, "key"}, record{7, "value"}
+	key, value := record{value: 1, label: "key"}, record{value: 7, label: "value"}
 	recordSelector := func(value map[record]record) (map[record]record, bool) { return value, true }
 	assertKeyMatch(t, DictionaryKey(recordSelector, HasKey, key), map[record]record{key: value}, true)
 	assertKeyMatch(t, DictionaryKey(recordSelector, HasValue, value), map[record]record{key: value}, true)
@@ -305,15 +308,15 @@ func TestGenericCollectionsInterfaceComparison(t *testing.T) {
 	assertKeyMatch(t, DictionaryKey(dictionarySelector, HasKey, any(7)), map[any]any{7: "ready"}, true)
 	assertKeyMatch(t, DictionaryKey(dictionarySelector, HasValue, any("ready")), map[any]any{7: "ready"}, true)
 	for _, test := range []struct {
-		name string
 		key  Key[bool]
+		name string
 	}{
-		{"listContains", ListKey(func(bool) ([]any, bool) { return []any{[]int{1}}, true }, Contains, any([]int{1}))},
-		{"listDoesNotContain", ListKey(func(bool) ([]any, bool) { return []any{[]int{1}}, true }, DoesNotContain, any([]int{1}))},
-		{"dictionaryHasKey", DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: 1}, true }, HasKey, any([]int{1}))},
-		{"dictionaryDoesNotHaveKey", DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: 1}, true }, DoesNotHaveKey, any([]int{1}))},
-		{"dictionaryHasValue", DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: []int{1}}, true }, HasValue, any([]int{1}))},
-		{"dictionaryDoesNotHaveValue", DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: []int{1}}, true }, DoesNotHaveValue, any([]int{1}))},
+		{name: "listContains", key: ListKey(func(bool) ([]any, bool) { return []any{[]int{1}}, true }, Contains, any([]int{1}))},
+		{name: "listDoesNotContain", key: ListKey(func(bool) ([]any, bool) { return []any{[]int{1}}, true }, DoesNotContain, any([]int{1}))},
+		{name: "dictionaryHasKey", key: DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: 1}, true }, HasKey, any([]int{1}))},
+		{name: "dictionaryDoesNotHaveKey", key: DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: 1}, true }, DoesNotHaveKey, any([]int{1}))},
+		{name: "dictionaryHasValue", key: DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: []int{1}}, true }, HasValue, any([]int{1}))},
+		{name: "dictionaryDoesNotHaveValue", key: DictionaryKey(func(bool) (map[any]any, bool) { return map[any]any{1: []int{1}}, true }, DoesNotHaveValue, any([]int{1}))},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			program, err := Compile(Chain[bool]{Status: Success, Keys: []Key[bool]{test.key}})
@@ -352,28 +355,28 @@ func TestGenericKeysSelectorEvaluation(t *testing.T) {
 	type list []integer
 	type dictionary map[integer]integer
 	for _, test := range []struct {
-		name string
 		key  func(*int) Key[bool]
+		name string
 	}{
-		{"string", func(calls *int) Key[bool] {
+		{name: "string", key: func(calls *int) Key[bool] {
 			return StringKey(func(present bool) (text, bool) { *calls++; return "ready", present }, Contains, text("ready"))
 		}},
-		{"bytes", func(calls *int) Key[bool] {
+		{name: "bytes", key: func(calls *int) Key[bool] {
 			return BytesKey(func(present bool) (data, bool) { *calls++; return data("ready"), present }, Contains, data("ready"))
 		}},
-		{"integer", func(calls *int) Key[bool] {
+		{name: "integer", key: func(calls *int) Key[bool] {
 			return IntKey(func(present bool) (integer, bool) { *calls++; return 7, present }, GreaterThan, integer(1))
 		}},
-		{"float", func(calls *int) Key[bool] {
+		{name: "float", key: func(calls *int) Key[bool] {
 			return FloatKey(func(present bool) (number, bool) { *calls++; return 7, present }, GreaterThan, number(1))
 		}},
-		{"boolean", func(calls *int) Key[bool] {
+		{name: "boolean", key: func(calls *int) Key[bool] {
 			return BoolKey(func(present bool) (flag, bool) { *calls++; return true, present }, Is, flag(true))
 		}},
-		{"list", func(calls *int) Key[bool] {
+		{name: "list", key: func(calls *int) Key[bool] {
 			return ListKey(func(present bool) (list, bool) { *calls++; return list{7}, present }, Contains, integer(7))
 		}},
-		{"dictionary", func(calls *int) Key[bool] {
+		{name: "dictionary", key: func(calls *int) Key[bool] {
 			return DictionaryKey(func(present bool) (dictionary, bool) { *calls++; return dictionary{1: 7}, present }, HasValue, integer(7))
 		}},
 	} {
@@ -413,28 +416,30 @@ func TestGenericKeysInvalidConfiguration(t *testing.T) {
 		selectDictionary Selector[bool, dictionary]
 	)
 	for _, test := range []struct {
-		name string
-		key  Key[bool]
 		want error
+		key  Key[bool]
+		name string
 	}{
-		{"stringNil", StringKey(selectText, EqualTo, text("")), ErrInvalidKey},
-		{"bytesNil", BytesKey(selectData, EqualTo, data(nil)), ErrInvalidKey},
-		{"integerNil", IntKey(selectInteger, EqualTo, integer(0)), ErrInvalidKey},
-		{"floatNil", FloatKey(selectNumber, EqualTo, number(0)), ErrInvalidKey},
-		{"booleanNil", BoolKey(selectFlag, Is, flag(false)), ErrInvalidKey},
-		{"listNil", ListKey(selectList, Contains, integer(0)), ErrInvalidKey},
-		{"dictionaryNil", DictionaryKey(selectDictionary, HasKey, integer(0)), ErrInvalidKey},
-		{"stringOperator", StringKey(func(bool) (text, bool) { return "", true }, Is, text("")), ErrInvalidOperator},
-		{"bytesOperator", BytesKey(func(bool) (data, bool) { return nil, true }, Is, data(nil)), ErrInvalidOperator},
-		{"integerOperator", IntKey(func(bool) (integer, bool) { return 0, true }, Exists, integer(0)), ErrInvalidOperator},
-		{"floatOperator", FloatKey(func(bool) (number, bool) { return 0, true }, Exists, number(0)), ErrInvalidOperator},
-		{"booleanOperator", BoolKey(func(bool) (flag, bool) { return false, true }, EqualTo, flag(false)), ErrInvalidOperator},
-		{"listOperator", ListKey(func(bool) (list, bool) { return nil, true }, EqualTo, integer(0)), ErrInvalidOperator},
-		{"dictionaryOperator", DictionaryKey(func(bool) (dictionary, bool) { return nil, true }, EqualTo, integer(0)), ErrInvalidOperator},
-		{"stringOption", StringKey(func(bool) (text, bool) { return "", true }, EqualTo, text(""), TextOption(255)), ErrInvalidOption},
-		{"bytesOption", BytesKey(func(bool) (data, bool) { return nil, true }, EqualTo, data(nil), TextOption(255)), ErrInvalidOption},
-		{"stringPattern", StringKey(func(bool) (text, bool) { return "", true }, MatchesRegex, text("[")), ErrInvalidPattern},
-		{"bytesPattern", BytesKey(func(bool) (data, bool) { return nil, true }, MatchesRegex, data("[")), ErrInvalidPattern},
+		{name: "stringNil", key: StringKey(selectText, EqualTo, text("")), want: ErrInvalidKey},
+		{name: "stringBytesNil", key: StringKey(selectData, EqualTo, ""), want: ErrInvalidKey},
+		{name: "bytesNil", key: BytesKey(selectData, EqualTo, data(nil)), want: ErrInvalidKey},
+		{name: "integerNil", key: IntKey(selectInteger, EqualTo, integer(0)), want: ErrInvalidKey},
+		{name: "floatNil", key: FloatKey(selectNumber, EqualTo, number(0)), want: ErrInvalidKey},
+		{name: "booleanNil", key: BoolKey(selectFlag, Is, flag(false)), want: ErrInvalidKey},
+		{name: "listNil", key: ListKey(selectList, Contains, integer(0)), want: ErrInvalidKey},
+		{name: "dictionaryNil", key: DictionaryKey(selectDictionary, HasKey, integer(0)), want: ErrInvalidKey},
+		{name: "stringOperator", key: StringKey(func(bool) (text, bool) { return "", true }, Is, text("")), want: ErrInvalidOperator},
+		{name: "bytesOperator", key: BytesKey(func(bool) (data, bool) { return nil, true }, Is, data(nil)), want: ErrInvalidOperator},
+		{name: "integerOperator", key: IntKey(func(bool) (integer, bool) { return 0, true }, Exists, integer(0)), want: ErrInvalidOperator},
+		{name: "floatOperator", key: FloatKey(func(bool) (number, bool) { return 0, true }, Exists, number(0)), want: ErrInvalidOperator},
+		{name: "booleanOperator", key: BoolKey(func(bool) (flag, bool) { return false, true }, EqualTo, flag(false)), want: ErrInvalidOperator},
+		{name: "listOperator", key: ListKey(func(bool) (list, bool) { return nil, true }, EqualTo, integer(0)), want: ErrInvalidOperator},
+		{name: "dictionaryOperator", key: DictionaryKey(func(bool) (dictionary, bool) { return nil, true }, EqualTo, integer(0)), want: ErrInvalidOperator},
+		{name: "stringOption", key: StringKey(func(bool) (text, bool) { return "", true }, EqualTo, text(""), TextOption(255)), want: ErrInvalidOption},
+		{name: "bytesOption", key: BytesKey(func(bool) (data, bool) { return nil, true }, EqualTo, data(nil), TextOption(255)), want: ErrInvalidOption},
+		{name: "stringPattern", key: StringKey(func(bool) (text, bool) { return "", true }, MatchesRegex, text("[")), want: ErrInvalidPattern},
+		{name: "stringBytesPattern", key: StringKey(func(bool) (data, bool) { return nil, true }, MatchesRegex, "["), want: ErrInvalidPattern},
+		{name: "bytesPattern", key: BytesKey(func(bool) (data, bool) { return nil, true }, MatchesRegex, data("[")), want: ErrInvalidPattern},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			program, err := Compile(Chain[bool]{Status: Success, Keys: []Key[bool]{test.key}})

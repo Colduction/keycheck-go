@@ -2,11 +2,13 @@ package keycheck
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
 )
 
+// TestExactLiteralIndex checks the first matching byte offset against [strings.Index].
 func TestExactLiteralIndex(t *testing.T) {
 	random := rand.New(rand.NewPCG(3, 4))
 	for _, alphabet := range []string{"ab", "ab\"c:", "xyz\x00\xff", "e t"} {
@@ -25,10 +27,21 @@ func TestExactLiteralIndex(t *testing.T) {
 			if got, want := newExactLiteral(needle).index(value), strings.Index(value, needle); got != want {
 				t.Fatalf("index(%q, %q) = %d; want %d", value, needle, got, want)
 			}
+			if len(needle) > 0 {
+				start := random.IntN(len(value) + 1)
+				want := strings.Index(value[start:], needle)
+				if want >= 0 {
+					want += start
+				}
+				if got := indexTwoWay(value, needle, start); got != want {
+					t.Fatalf("indexTwoWay(%q, %q, %d) = %d, want %d", value, needle, start, got, want)
+				}
+			}
 		}
 	}
 }
 
+// TestExactLiteralDenseCandidates checks overlapping matches and misses across search strategies.
 func TestExactLiteralDenseCandidates(t *testing.T) {
 	for _, test := range []struct {
 		name, value, needle string
@@ -36,6 +49,9 @@ func TestExactLiteralDenseCandidates(t *testing.T) {
 		{"word scan", strings.Repeat("ab", 400) + "abc", "abc"},
 		{"word scan miss", strings.Repeat("a-", 400), "a-b"},
 		{"standard fallback", strings.Repeat("a", 800) + "b", "aab"},
+		{"periodic", strings.Repeat("aaab", 1024) + strings.Repeat("ab", 32), strings.Repeat("ab", 32)},
+		{"long overlap", strings.Repeat("aaaab", 1024) + strings.Repeat("a", 128) + "b", strings.Repeat("a", 128) + "b"},
+		{"long miss", strings.Repeat("aaab", 1024), strings.Repeat("a", 127) + "b"},
 		{"standard fallback miss", strings.Repeat("a", 800), "aaab"},
 		{"long needle", strings.Repeat("xy", 900) + strings.Repeat("x", 100) + "z", strings.Repeat("x", 100) + "z"},
 		{"tail", strings.Repeat("q", 70) + "qz", "qz"},
@@ -48,9 +64,18 @@ func TestExactLiteralDenseCandidates(t *testing.T) {
 	}
 }
 
+// TestSearchBudget checks a full word of failed candidates at the largest representable length.
+func TestSearchBudget(t *testing.T) {
+	if !overBudget(8, math.MaxInt, 0, 3) {
+		t.Fatal("candidate cost overflowed")
+	}
+}
+
+// FuzzExactLiteral compares exact and Two-Way searches with [strings.Index].
 func FuzzExactLiteral(f *testing.F) {
 	f.Add("abababababababababababababababababababc", "abc")
 	f.Add(strings.Repeat("a", 200)+"b", "aaab")
+	f.Add(strings.Repeat("aaab", 64), strings.Repeat("a", 63)+"b")
 	f.Add("", "")
 	f.Fuzz(func(t *testing.T, value, needle string) {
 		if len(value) > 4096 || len(needle) > 256 {
@@ -58,6 +83,11 @@ func FuzzExactLiteral(f *testing.F) {
 		}
 		if got, want := newExactLiteral(needle).index(value), strings.Index(value, needle); got != want {
 			t.Fatalf("index(%q, %q) = %d; want %d", value, needle, got, want)
+		}
+		if len(needle) > 0 {
+			if got, want := indexTwoWay(value, needle, 0), strings.Index(value, needle); got != want {
+				t.Fatalf("indexTwoWay(%q, %q) = %d, want %d", value, needle, got, want)
+			}
 		}
 	})
 }

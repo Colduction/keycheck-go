@@ -11,12 +11,16 @@ import (
 
 type formattedFailure string
 
+// Error returns the current failure message.
 func (e *formattedFailure) Error() string {
 	return string(*e)
 }
 
+// Format prefixes the message with the verb and panics if writing fails.
 func (e *formattedFailure) Format(s fmt.State, verb rune) {
-	fmt.Fprintf(s, "%c=%s", verb, string(*e))
+	if _, err := fmt.Fprintf(s, "%c=%s", verb, string(*e)); err != nil {
+		panic(err)
+	}
 }
 
 func TestGroupErrorUnwrap(t *testing.T) {
@@ -63,21 +67,22 @@ func TestGroupErrorDepth(t *testing.T) {
 	}
 }
 
+// TestGroupKeyBudget verifies the reported key path at each budget boundary.
 func TestGroupKeyBudget(t *testing.T) {
 	leaf := CustomKey(func(int) (bool, error) { return true, nil })
 	group := All(leaf, leaf)
 	chain := Chain[int]{Status: Success, Keys: []Key[int]{leaf, Any(group, leaf), Not(leaf)}}
 	for _, tt := range []struct {
+		path  string
 		limit int
 		key   int
-		path  string
 	}{
-		{2, -1, ""},
-		{3, 1, ""},
-		{4, 1, ""},
-		{5, 1, "group key 0: "},
-		{6, 1, "group key 0: "},
-		{7, 2, "group key 0: "},
+		{limit: 2, key: -1, path: ""},
+		{limit: 3, key: 1, path: ""},
+		{limit: 4, key: 1, path: ""},
+		{limit: 5, key: 1, path: "group key 0: "},
+		{limit: 6, key: 1, path: "group key 0: "},
+		{limit: 7, key: 2, path: "group key 0: "},
 	} {
 		program, err := (Compiler{MaxKeys: tt.limit}).Compile(chain)
 		location, ok := errors.AsType[*CompileError](err)
@@ -118,6 +123,7 @@ func BenchmarkGroupError(b *testing.B) {
 	}
 }
 
+// BenchmarkGroupCompile measures compilation at and beyond the expanded key limit.
 func BenchmarkGroupCompile(b *testing.B) {
 	leaf := CustomKey(func(bool) (bool, error) { return true, nil })
 	keys := make([]Key[bool], 4096-64)
@@ -131,13 +137,13 @@ func BenchmarkGroupCompile(b *testing.B) {
 		keys[0] = All(keys...)
 	}
 	for _, tc := range []struct {
-		name string
-		key  Key[bool]
 		want error
+		key  Key[bool]
+		name string
 	}{
-		{"zero", zero, nil},
-		{"all", all, nil},
-		{"over_limit", keys[0], ErrTooManyKeys},
+		{name: "zero", key: zero, want: nil},
+		{name: "all", key: all, want: nil},
+		{name: "over_limit", key: keys[0], want: ErrTooManyKeys},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			chain := Chain[bool]{Status: Success, Keys: []Key[bool]{tc.key}}

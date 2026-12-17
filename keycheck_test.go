@@ -51,17 +51,18 @@ func TestEvaluateOrderAndShortCircuit(t *testing.T) {
 	}
 }
 
+// TestCompileRejectsInvalidConfiguration verifies the reported chain, key, and error.
 func TestCompileRejectsInvalidConfiguration(t *testing.T) {
 	for _, test := range []struct {
+		err   error
 		name  string
 		chain Chain[int]
-		err   error
 		key   int
 	}{
-		{"mode", Chain[int]{Status: Success, Mode: Mode(255)}, ErrInvalidMode, -1},
-		{"status", Chain[int]{}, ErrInvalidStatus, -1},
-		{"zero key", Chain[int]{Status: Success, Keys: []Key[int]{{}}}, ErrInvalidKey, 0},
-		{"nil callback", Chain[int]{Status: Success, Keys: []Key[int]{CustomKey[int](nil)}}, ErrInvalidKey, 0},
+		{name: "mode", chain: Chain[int]{Status: Success, Mode: Mode(255)}, err: ErrInvalidMode, key: -1},
+		{name: "status", chain: Chain[int]{}, err: ErrInvalidStatus, key: -1},
+		{name: "zero key", chain: Chain[int]{Status: Success, Keys: []Key[int]{{}}}, err: ErrInvalidKey, key: 0},
+		{name: "nil callback", chain: Chain[int]{Status: Success, Keys: []Key[int]{CustomKey[int](nil)}}, err: ErrInvalidKey, key: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			program, err := Compile(Chain[int]{Status: None}, test.chain)
@@ -76,6 +77,7 @@ func TestCompileRejectsInvalidConfiguration(t *testing.T) {
 	}
 }
 
+// TestEvaluateFallbackAndEmptyChains checks fallback status for empty and nil programs.
 func TestEvaluateFallbackAndEmptyChains(t *testing.T) {
 	program, err := Compile(Chain[int]{Status: Success, Mode: And}, Chain[int]{Status: Fail, Mode: Or})
 	if err != nil {
@@ -87,9 +89,9 @@ func TestEvaluateFallbackAndEmptyChains(t *testing.T) {
 	}
 	for _, p := range []*Program[int]{program, new(Program[int]), empty} {
 		for _, fallback := range []Status{None, Ban, "previous", ""} {
-			got, err := p.Evaluate(0, fallback)
-			if got != (Result{Status: fallback, Chain: -1}) || err != nil {
-				t.Fatalf("Evaluate = %+v, %v", got, err)
+			got, evalErr := p.Evaluate(0, fallback)
+			if got != (Result{Status: fallback, Chain: -1}) || evalErr != nil {
+				t.Fatalf("Evaluate = %+v, %v", got, evalErr)
 			}
 		}
 	}
